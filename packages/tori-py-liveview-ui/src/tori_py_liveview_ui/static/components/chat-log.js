@@ -1,6 +1,6 @@
-import {ToriElement} from "./base.js";
+import {ToriLiveElement} from "./live-element.js";
 
-export class ToriChatLog extends ToriElement {
+export class ToriChatLog extends ToriLiveElement {
   connect() {
     this.pinned = !this.hasAttribute("data-tori-ui-unpinned");
     this.listen(this, "scroll", () => {

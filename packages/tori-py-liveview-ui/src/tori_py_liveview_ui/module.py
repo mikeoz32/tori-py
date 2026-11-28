@@ -205,9 +205,8 @@ def script_tag() -> SafeHtml:
     module registers components before the LiveView client connects.
     """
     return raw(
-        f'<script src="{SCRIPT_PATH}"></script>'
-        f'<script type="module" data-tori-ui-components '
-        f'src="{_COMPONENT_PATH}"></script>'
+        f'<script src="{SCRIPT_PATH}" '
+        f'data-tori-ui-components="{_COMPONENT_PATH}"></script>'
     )
 
 

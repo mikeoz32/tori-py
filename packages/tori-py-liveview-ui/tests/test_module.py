@@ -169,9 +169,8 @@ def test_stylesheet_link_is_local_and_uses_the_public_path() -> None:
 
 def test_script_tag_is_local_blocking_and_uses_the_public_path() -> None:
     assert script_tag().value == (
-        f'<script src="{SCRIPT_PATH}"></script>'
-        f'<script type="module" data-tori-ui-components '
-        f'src="{ui_module._COMPONENT_PATH}"></script>'
+        f'<script src="{SCRIPT_PATH}" '
+        f'data-tori-ui-components="{ui_module._COMPONENT_PATH}"></script>'
     )
 
 

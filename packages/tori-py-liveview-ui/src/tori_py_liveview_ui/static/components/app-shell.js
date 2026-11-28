@@ -1,11 +1,11 @@
-import {ToriElement} from "./base.js";
+import {ToriLiveElement} from "./live-element.js";
 
-export class ToriAppShell extends ToriElement {
+export class ToriAppShell extends ToriLiveElement {
   connect() {
     this.listen(window, "phx:navigate", () => {
       if (!this.classList.contains("tori-ui-app-shell--sidebar-open")) return;
       const command = this.getAttribute("phx-window-keydown");
-      if (command) globalThis.liveSocket.execJS(this, command);
+      this.phoenix.exec(command);
     });
   }
 }

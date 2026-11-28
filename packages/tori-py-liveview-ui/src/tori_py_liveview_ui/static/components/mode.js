@@ -1,20 +1,15 @@
-import {ToriElement} from "./base.js";
+import {ToriLiveElement} from "./live-element.js";
 
-const MODES = ["auto", "light", "dark"];
-
-export class ToriMode extends ToriElement {
+export class ToriMode extends ToriLiveElement {
   connect() {
     this.listen(this, "click", (event) => {
       const option = event.target instanceof Element
         ? event.target.closest("[data-tori-ui-mode-value]") : null;
       if (!option || option.closest("tori-ui-mode") !== this) return;
-      const mode = option.dataset.toriUiModeValue;
-      if (!MODES.includes(mode)) return;
-      document.documentElement.dataset.toriUiMode = mode;
-      try { localStorage.setItem("tori-ui-mode", mode); } catch { /* Storage is optional. */ }
-      window.dispatchEvent(new CustomEvent("tori-ui:mode"));
+      window.dispatchEvent(new CustomEvent("tori-ui:mode", {
+        detail: {mode: option.dataset.toriUiModeValue},
+      }));
     });
-    this.listen(window, "tori-ui:mode", () => this.requestUpdate());
     this.observe(document.documentElement, {
       attributes: true, attributeFilter: ["data-tori-ui-mode"],
     });

@@ -1,6 +1,6 @@
-import {ToriElement} from "./base.js";
+import {ToriLiveElement} from "./live-element.js";
 
-export class ToriToast extends ToriElement {
+export class ToriToast extends ToriLiveElement {
   static properties = {duration: {type: Number, attribute: "data-tori-ui-duration"}};
 
   connect() {
@@ -19,11 +19,14 @@ export class ToriToast extends ToriElement {
   }
 
   updated(changed) {
-    if (!changed.has("duration") || !this.connection) return;
-    this.clearTimer(this.timer);
-    this.timer = null;
-    this.remaining = this.duration;
-    this.resume();
+    if (!this.connection) return;
+    if (changed.has("duration")) {
+      this.clearTimer(this.timer);
+      this.timer = null;
+      this.remaining = this.duration;
+    }
+    if (this.phoenix.ready) this.resume();
+    else this.pause();
   }
 
   pause() {
@@ -34,10 +37,11 @@ export class ToriToast extends ToriElement {
   }
 
   resume() {
-    if (this.timer !== null || this.hovered || this.focused || !(this.remaining > 0)) return;
+    if (!this.phoenix.ready || this.timer !== null || this.hovered || this.focused || !(this.remaining > 0)) return;
     this.started = Date.now();
     this.timer = this.later(() => {
       this.timer = null;
+      this.remaining = 0;
       this.querySelector(".tori-ui-toast__dismiss")?.click();
     }, this.remaining);
   }

@@ -76,9 +76,20 @@ export class ToriCopy extends ToriElement {
       if (status) status.textContent = button.getAttribute("data-tori-ui-copied-label") ?? "";
       this.clearTimer(this.copiedTimer);
       this.copiedTimer = this.later(() => {
-        button.removeAttribute("data-tori-ui-copied");
-        if (status) status.textContent = "";
+        this.resetFeedback(button);
       }, 2000);
     } catch { /* Unavailable clipboard and invalid/missing selectors leave the control usable. */ }
+  }
+
+  resetFeedback(button) {
+    button.removeAttribute("data-tori-ui-copied");
+    const status = button.querySelector('[role="status"]');
+    if (status) status.textContent = "";
+  }
+
+  disconnect() {
+    for (const button of this.querySelectorAll("button[data-tori-ui-copied]")) {
+      this.resetFeedback(button);
+    }
   }
 }

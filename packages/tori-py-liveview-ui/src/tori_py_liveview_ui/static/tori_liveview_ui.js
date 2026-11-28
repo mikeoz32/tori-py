@@ -1,26 +1,25 @@
 /* Tori UI document initialization. Component behavior lives in Lit elements. */
 ;(() => {
-  try {
-    const mode = localStorage.getItem("tori-ui-mode");
-    if (["auto", "light", "dark"].includes(mode)) document.documentElement.dataset.toriUiMode = mode;
-  } catch { /* Storage is optional. */ }
+  const modeKey = "tori-ui-mode";
+  const modes = ["auto", "light", "dark"];
+  const applyMode = (mode) => {
+    if (!modes.includes(mode)) return false;
+    document.documentElement.dataset.toriUiMode = mode;
+    return true;
+  };
+  try { applyMode(localStorage.getItem(modeKey)); } catch { /* Storage is optional. */ }
+  window.addEventListener("tori-ui:mode", (event) => {
+    const mode = event.detail?.mode;
+    if (!applyMode(mode)) return;
+    try { localStorage.setItem(modeKey, mode); } catch { /* Storage is optional. */ }
+  });
 
   const previous = globalThis.ToriLiveReady;
-  const ready = Promise.withResolvers();
-  const defined = () => {
-    window.removeEventListener("error", failed, true);
-    ready.resolve();
-  };
-  const failed = (event) => {
-    if (!(event.target instanceof HTMLScriptElement) ||
-      !event.target.hasAttribute("data-tori-ui-components")) return;
-    window.removeEventListener("tori-ui:defined", defined);
-    window.removeEventListener("error", failed, true);
-    ready.reject(new Error("Tori UI components could not be loaded"));
-  };
-  window.addEventListener("tori-ui:defined", defined, {once: true});
-  window.addEventListener("error", failed, true);
-  globalThis.ToriLiveReady = Promise.all([previous, ready.promise]);
-  // Report a failed module load even when this document has no LiveView root.
+  // import() rejects for network, parsing, and evaluation failures alike.
+  const components = import(document.currentScript.dataset.toriUiComponents).catch((cause) => {
+    throw new Error("Tori UI components could not be loaded", {cause});
+  });
+  globalThis.ToriLiveReady = Promise.all([previous, components]);
+  // Report initialization failure even when the document has no LiveView root.
   globalThis.ToriLiveReady.catch((error) => console.error(error));
 })();

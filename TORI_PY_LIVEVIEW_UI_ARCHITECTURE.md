@@ -561,19 +561,37 @@ existing targets. Copy elements expose the selector as `to` and its scope as
 `scope` (`document`, `closest`, or `inner`). All generated attributes remain
 escaped, and template slots remain server-rendered.
 
-Cleanup is deferred one microtask after disconnection so a synchronous DOM move
-preserves countdowns and scroll state. A real removal aborts listeners,
-disconnects observers, and cancels timers. Reconnecting creates a fresh resource
-scope. Event delegation follows replaced controls rather than keeping stale
-references; delayed clipboard completions cannot update a disconnected element.
+`ToriElement` owns DOM resource lifetimes. Cleanup is deferred one microtask
+after disconnection so a synchronous DOM move preserves countdowns and scroll
+state. A real removal aborts listeners, disconnects observers, and cancels
+timers. Components also clear transient feedback whose reset timer was
+cancelled. Reconnecting creates a fresh resource scope. Event delegation
+follows replaced controls rather than keeping stale references; delayed
+clipboard completions cannot update a disconnected element. Dialogs restore
+native top-layer membership and their focused control after a synchronous move,
+including nested dialogs, without emitting a close event. Closing a moved
+dialog still returns focus to the control that originally opened it.
 
-The document bootstrap applies a stored mode to `<html>` before paint and
-installs a readiness promise. The core bootstrap announces `tori-live:ready`
-after the unchanged official Phoenix client loads. The component entry registers custom elements as soon as its modules load
-and resolves readiness. Each element attaches its Phoenix bridge immediately
-when available, or during the ready event; the core connects only after
-registration and readiness are complete. Failed module loading rejects initialization and
-reports the failure instead of starting an incomplete UI.
+`ToriLiveElement` composes a Lit `PhoenixController` for server-identified
+elements. Only the controller calls the public Phoenix `createHook` and hook
+command APIs. It distinguishes DOM connection from hook mounting and socket
+reconnection. Native controls use `ToriElement` without a transport dependency.
+Composers block submission until their hook is ready; toast countdowns wait
+for mounting and pause during socket disconnection. Popups and app shells
+execute commands through their own hook rather than a global socket alias.
+Tabs and menus share focus-index calculation while keeping activation local.
+
+The document bootstrap owns mode validation and storage, applies the stored
+mode to `<html>` before paint, and imports the local component entry from its
+script tag's `data-tori-ui-components` URL. Mode elements request a document
+change and observe the root attribute, without duplicating the storage policy.
+The entry waits for the complete document before upgrading custom elements.
+The import promise covers network, parsing, and evaluation failures and is
+composed with application `ToriLiveReady`. The core bootstrap announces
+`tori-live:ready` after the unchanged official Phoenix client loads. Elements
+attach their bridge when the API is available; the core connects only after
+registration and readiness are complete. Failed initialization rejects the
+promise and reports the failure instead of starting an incomplete UI.
 
 ## 6. Rendering and Safety
 

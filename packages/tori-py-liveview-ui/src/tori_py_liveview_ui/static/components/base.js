@@ -8,19 +8,14 @@ export class ToriElement extends ReactiveElement {
   connectedCallback() {
     super.connectedCallback();
     // A patch may move the same element without ending its lifetime.
-    if (this.connection) return;
+    if (this.connection) {
+      this.requestUpdate();
+      return;
+    }
     this.connection = new AbortController();
     this.observers = new Set();
     this.timers = new Set();
     this.connect();
-    if (this.id) {
-      const attach = () => globalThis.LiveView.createHook(this, {
-        mounted: () => this.requestUpdate(),
-        updated: () => this.requestUpdate(),
-      });
-      if (globalThis.LiveView) attach();
-      else this.listen(window, "tori-live:ready", attach, {once: true});
-    }
     this.requestUpdate();
   }
 

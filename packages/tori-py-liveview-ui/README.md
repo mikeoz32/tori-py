@@ -75,9 +75,11 @@ Native forms and dialogs stay native. Public Phoenix `createHook` calls inside
 the elements integrate patch updates without named UI entries in the
 application's `ToriLiveHooks` registry.
 
-`script_tag()` emits a small blocking document bootstrap and an ES module
-entry. The bootstrap applies a stored mode before paint; LiveView waits for
-component registration before connecting. Every component and its pinned Lit
+`script_tag()` emits a small blocking document bootstrap carrying the local
+module entry URL. The bootstrap applies a stored mode before paint and imports
+the components; LiveView waits for their registration before connecting.
+Composers and toast timers then wait for their own Phoenix hook to mount.
+Every component and its pinned Lit
 dependency is served locally under content-addressed paths. The wheel contains
 the upstream license and integrity manifest. No Node setup or CDN is required.
 Maintainers can verify vendored bytes with

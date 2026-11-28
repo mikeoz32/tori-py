@@ -1,6 +1,6 @@
-import {ToriElement} from "./base.js";
+import {ToriLiveElement} from "./live-element.js";
 
-export class ToriComposer extends ToriElement {
+export class ToriComposer extends ToriLiveElement {
   static properties = {maxRows: {type: Number, attribute: "max-rows"}, busy: {type: Boolean}};
   connect() {
     this.listen(this, "input", () => this.resize());
@@ -32,7 +32,7 @@ export class ToriComposer extends ToriElement {
   blocked() {
     const form = this.querySelector("form");
     const field = this.querySelector(".tori-ui-composer__input");
-    return !form || !field || field.disabled || this.busy || !field.value.trim();
+    return !this.phoenix.ready || !form || !field || field.disabled || this.busy || !field.value.trim();
   }
 
   updated() { this.resize(); }

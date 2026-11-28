@@ -10,8 +10,13 @@ import {ToriDialog} from "./dialog.js";
 import {ToriPopup} from "./popup.js";
 import {ToriAppShell} from "./app-shell.js";
 
+// The document bootstrap imports this graph while HTML is still being parsed.
+// Upgrade only after the server-owned light DOM is complete.
+if (document.readyState === "loading") {
+  await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, {once: true}));
+}
+
 // Each element owns its behavior and waits for Phoenix only for its hook bridge.
-// Registration resolves the document gate before the first LiveView join.
 for (const [name, element] of Object.entries({
   "tori-ui-mode": ToriMode, "tori-ui-confirm": ToriConfirm, "tori-ui-copy": ToriCopy,
   "tori-ui-toast": ToriToast, "tori-ui-tabs": ToriTabs, "tori-ui-tooltip": ToriTooltip,
@@ -20,4 +25,3 @@ for (const [name, element] of Object.entries({
 })) {
   if (!customElements.get(name)) customElements.define(name, element);
 }
-window.dispatchEvent(new CustomEvent("tori-ui:defined"));

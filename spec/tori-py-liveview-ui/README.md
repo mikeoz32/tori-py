@@ -94,10 +94,17 @@ architecture is maintained in
     is called inside connected elements with IDs; the UI adds no named hooks
     to the application's `ToriLiveHooks` registry. Moves preserve presentation
     state, real removals release resources, and reconnects restore behavior.
-    A small document bootstrap applies the stored visitor mode before paint.
+    A Lit controller owns Phoenix mounting/readiness and commands independently
+    of DOM resource cleanup. Composers and toast timers wait for their hook;
+    socket disconnection pauses dependent behavior. Moving an open dialog
+    restores native modality and focus, including nested dialogs, without a
+    close event. Cancelled copy-feedback timers leave no stale success state.
+    A small document bootstrap owns mode validation/storage and applies the
+    stored visitor mode before paint. Tabs and menus share focus navigation.
     The core client announces `tori-live:ready` after loading the official APIs
     and awaits `ToriLiveReady` before connecting; modules register before that
-    promise resolves. Failed module loading rejects initialization.
+    promise resolves. The bootstrap imports the entry URL carried by its tag;
+    network, parsing, and evaluation failures reject initialization.
 15. Links are plain, live, or external. Live links carry `data-phx-link` and
     `data-phx-link-state` and need a root-relative path; external links open a
     new tab with `rel="noopener noreferrer"`; executable URL schemes fail.

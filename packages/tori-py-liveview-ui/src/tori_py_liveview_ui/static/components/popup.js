@@ -1,6 +1,7 @@
-import {ToriElement} from "./base.js";
+import {ToriLiveElement} from "./live-element.js";
+import {navigationIndex} from "./navigation.js";
 
-export class ToriPopup extends ToriElement {
+export class ToriPopup extends ToriLiveElement {
   connect() {
     this.wasOpen = this.isOpen;
     this.observe(this, {attributes: true, attributeFilter: ["class"]});
@@ -17,10 +18,8 @@ export class ToriPopup extends ToriElement {
         .filter((item) => item.closest("tori-ui-popup") === this);
       if (!items.length) return;
       const index = items.indexOf(document.activeElement);
-      const last = items.length - 1;
-      const next = {ArrowDown: index >= last ? 0 : index + 1,
-        ArrowUp: index <= 0 ? last : index - 1, Home: 0, End: last}[event.key];
-      if (next === undefined) return;
+      const next = navigationIndex(event.key, index, items.length);
+      if (next === null) return;
       event.preventDefault();
       items[next].focus();
     });
@@ -36,7 +35,7 @@ export class ToriPopup extends ToriElement {
 
   get isOpen() { return this.classList.contains("tori-ui-popup--open"); }
   close() {
-    if (this.isOpen) globalThis.liveSocket.execJS(this, this.getAttribute("phx-click-away"));
+    if (this.isOpen) this.phoenix.exec(this.getAttribute("phx-click-away"));
   }
   updated() {
     if (this.isOpen && !this.wasOpen) {

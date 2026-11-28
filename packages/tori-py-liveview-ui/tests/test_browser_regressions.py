@@ -9,7 +9,7 @@ from collections.abc import Iterator
 
 import pytest
 import uvicorn
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 from tori_py import NestApplication, module
 from tori_py.starlette import StarletteAdapter, asgi
 from tori_py_liveview import JS, LiveViewModule, LiveViewOptions, fragment, live_view
@@ -18,6 +18,7 @@ from tori_py_liveview_ui import (
     Skin,
     Theme,
     UiLiveView,
+    app_shell,
     artifact_panel,
     badge,
     button,
@@ -26,7 +27,9 @@ from tori_py_liveview_ui import (
     code_block,
     composer,
     confirm_dialog,
+    dropdown,
     markdown,
+    menu_item,
     message_actions,
     modal,
     open_overlay,
@@ -106,7 +109,10 @@ class RegressionLive(UiLiveView):
                 ),
                 artifact_panel(artifact, id="artifact", title="Artifact"),
                 toast_region(
-                    [toast("Notice", id="notice", duration=self.notice_duration)]
+                    [
+                        toast("Notice", id="notice", duration=self.notice_duration),
+                        toast("Ready notice", id="ready-notice", duration=1000),
+                    ]
                 ),
                 button("Outside"),
                 button("Shorten notice", event="shorten-notice"),
@@ -120,12 +126,30 @@ class RegressionLive(UiLiveView):
         )
 
 
+@live_view("/ownership")
+class OwnershipLive(UiLiveView):
+    def render(self):
+        return app_shell(
+            dropdown(
+                "Actions",
+                [
+                    menu_item("First choice", event=JS()),
+                    menu_item("Last choice", event=JS()),
+                ],
+                id="own-menu",
+            ),
+            id="own-shell",
+            header="Header",
+            sidebar="Sidebar",
+        )
+
+
 @pytest.fixture(scope="module")
 def regression_url() -> Iterator[str]:
     @module(
         imports=[
             LiveViewModule.for_root(
-                LiveViewOptions(secret="r" * 32), pages=[RegressionLive]
+                LiveViewOptions(secret="r" * 32), pages=[RegressionLive, OwnershipLive]
             ),
             LiveViewUiModule.for_root(),
         ]
@@ -176,6 +200,21 @@ def regression_page(page: Page, regression_url: str) -> Iterator[Page]:
     )
     page.goto(regression_url)
     expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    yield page
+    assert errors == []
+
+
+@pytest.fixture
+def unmounted_page(page: Page, regression_url: str) -> Iterator[Page]:
+    page.clock.install()
+    page.add_init_script("""globalThis.ToriLiveReady = new Promise(resolve => {
+      window.finishApplicationSetup = resolve;
+    });""")
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/favicon.ico", lambda route: route.fulfill(status=204, body=""))
+    page.goto(regression_url)
+    page.wait_for_function("Boolean(customElements.get('tori-ui-composer'))")
     yield page
     assert errors == []
 
@@ -355,8 +394,6 @@ def test_slow_component_modules_finish_loading_before_the_page_is_used(
     page: Page,
     regression_url: str,
 ) -> None:
-    from playwright.sync_api import Route
-
     pending: list[Route] = []
     connections: list[str] = []
     page.route("**/components/index.js", lambda route: pending.append(route))
@@ -414,3 +451,198 @@ def test_failed_component_modules_do_not_join_a_partially_initialized_page(
     assert rejected is True
     assert connections == []
     assert any("components could not be loaded" in error for error in errors)
+
+
+@pytest.mark.parametrize("submit", ["enter", "button"])
+def test_composer_blocks_native_submission_until_its_hook_mounts(
+    unmounted_page: Page, submit: str
+) -> None:
+    page = unmounted_page
+    posts: list[str | None] = []
+
+    def capture_post(route: Route) -> None:
+        if route.request.method == "POST":
+            posts.append(route.request.post_data)
+            route.fulfill(status=204, body="")
+        else:
+            route.continue_()
+
+    page.route("**/regressions", capture_post)
+    field = page.locator("#probe-one-input")
+    field.fill("Draft before mounting")
+    if submit == "enter":
+        field.press("Enter")
+    else:
+        page.locator("#probe-one button[type=submit]").click()
+    expect(field).to_have_value("Draft before mounting")
+    assert posts == []
+    assert page.evaluate("globalThis.liveSocket === undefined")
+
+    field.focus()
+    page.evaluate("window.finishApplicationSetup()")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    expect(field).to_have_value("Draft before mounting")
+    field.press("Enter")
+    expect(page.locator("#submissions")).to_have_text("1")
+    expect(field).to_have_value("")
+    assert posts == []
+
+
+def test_toast_countdown_waits_for_its_hook_and_expires_once(
+    unmounted_page: Page,
+) -> None:
+    page = unmounted_page
+    notice = page.locator("#ready-notice")
+    notice.evaluate("""element => {
+      window.dismissals = 0;
+      element.addEventListener('click', event => {
+        if (event.target.closest('.tori-ui-toast__dismiss')) window.dismissals++;
+      });
+    }""")
+    page.clock.fast_forward(5000)
+    expect(notice).to_be_visible()
+    assert page.evaluate("window.dismissals") == 0
+
+    page.evaluate("window.finishApplicationSetup()")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    notice.evaluate("element => element.updateComplete")
+    page.clock.fast_forward(1300)
+    expect(notice).not_to_be_visible()
+    page.get_by_role("button", name="Shorten notice", exact=True).click()
+    page.clock.fast_forward(3000)
+    assert page.evaluate("window.dismissals") == 1
+
+
+def test_copy_feedback_resets_on_removal_and_works_after_reconnection(
+    regression_page: Page,
+) -> None:
+    page = regression_page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.clock.install()
+    copy = page.locator("#answer .tori-ui-copy-button").first
+    copy.click()
+    expect(copy).to_have_attribute("data-tori-ui-copied", "")
+    page.evaluate("""async () => {
+      window.savedCopy = document.querySelector('#answer tori-ui-copy');
+      window.copyParent = savedCopy.parentElement;
+      savedCopy.remove();
+      await Promise.resolve();
+    }""")
+    page.evaluate("window.copyParent.append(window.savedCopy)")
+    expect(copy).not_to_have_attribute("data-tori-ui-copied", "")
+    expect(copy.locator('[role="status"]')).to_have_text("")
+    copy.click()
+    expect(copy).to_have_attribute("data-tori-ui-copied", "")
+    page.clock.fast_forward(2100)
+    expect(copy).not_to_have_attribute("data-tori-ui-copied", "")
+    expect(copy.locator('[role="status"]')).to_have_text("")
+
+
+@pytest.mark.parametrize(
+    ("module_path", "source"),
+    [
+        ("index.js", 'throw new Error("Entry evaluation failed");'),
+        ("index.js", "const invalid = ;"),
+        ("base.js", 'throw new Error("Dependency evaluation failed");'),
+    ],
+)
+def test_module_execution_failures_reject_initialization(
+    page: Page, regression_url: str, module_path: str, source: str
+) -> None:
+    connections: list[str] = []
+    errors: list[str] = []
+    page.on("websocket", lambda socket: connections.append(socket.url))
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def fail_module(route: Route) -> None:
+        original = route.fetch()
+        route.fulfill(response=original, body=source + "\n" + original.text())
+
+    page.route(f"**/components/{module_path}", fail_module)
+    page.goto(regression_url)
+    page.evaluate("""() => {
+      globalThis.ToriLiveReady.then(
+        () => window.initialization = 'resolved',
+        error => window.initialization = error.message,
+      );
+    }""")
+    page.wait_for_function(
+        "window.initialization === 'Tori UI components could not be loaded'"
+    )
+    assert connections == []
+    assert errors == []
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_moving_an_open_dialog_restores_modality_and_focus(
+    regression_page: Page, nested: bool
+) -> None:
+    page = regression_page
+    page.get_by_role("button", name="Open parent", exact=True).click()
+    if nested:
+        page.get_by_role("button", name="Open confirmation", exact=True).click()
+    dialog = page.locator("#child" if nested else "#parent")
+    focused = (
+        dialog.get_by_role("button", name="Confirm", exact=True)
+        if nested
+        else dialog.locator(".tori-ui-copy-button")
+    )
+    focused.focus()
+    page.evaluate("""async () => {
+      window.closeEvents = 0;
+      for (const dialog of document.querySelectorAll('dialog')) {
+        dialog.addEventListener('close', () => window.closeEvents++);
+      }
+      const wrapper = document.querySelector('#parent-component');
+      wrapper.parentElement.append(wrapper);
+      await Promise.all([...wrapper.querySelectorAll('tori-ui-dialog'), wrapper]
+        .map(element => element.updateComplete));
+    }""")
+    expect(page.locator("#parent:modal")).to_be_visible()
+    if nested:
+        expect(page.locator("#child:modal")).to_be_visible()
+    expect(focused).to_be_focused()
+    page.get_by_role("button", name="Outside", exact=True).evaluate(
+        "element => element.focus()"
+    )
+    expect(focused).to_be_focused()
+    assert page.evaluate("window.closeEvents") == 0
+    dialog.press("Escape")
+    expect(dialog).not_to_be_visible()
+    if nested:
+        expect(page.locator("#parent:modal")).to_be_visible()
+    expect(
+        page.get_by_role(
+            "button", name="Open confirmation" if nested else "Open parent", exact=True
+        )
+    ).to_be_focused()
+
+
+def test_popup_and_shell_execute_commands_through_their_own_hooks(
+    page: Page, regression_url: str
+) -> None:
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/favicon.ico", lambda route: route.fulfill(status=204, body=""))
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(regression_url.removesuffix("/regressions") + "/ownership")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    page.evaluate("delete globalThis.liveSocket")
+    trigger = page.get_by_role("button", name="Actions", exact=True)
+    trigger.click()
+    first = page.get_by_role("menuitem", name="First choice", exact=True)
+    last = page.get_by_role("menuitem", name="Last choice", exact=True)
+    expect(first).to_be_focused()
+    first.press("End")
+    expect(last).to_be_focused()
+    last.press("Home")
+    expect(first).to_be_focused()
+    first.press("Escape")
+    expect(trigger).to_have_attribute("aria-expanded", "false")
+    expect(trigger).to_be_focused()
+    page.get_by_role("button", name="Menu", exact=True).click()
+    shell = page.locator("#own-shell")
+    expect(shell).to_have_class("tori-ui-app-shell tori-ui-app-shell--sidebar-open")
+    page.evaluate('window.dispatchEvent(new CustomEvent("phx:navigate"))')
+    expect(shell).to_have_class("tori-ui-app-shell")
+    assert errors == []

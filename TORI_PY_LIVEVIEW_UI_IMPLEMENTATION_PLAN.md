@@ -264,5 +264,10 @@ Architecture:
   license, integrity manifest, and a uv-only restoration/verification command.
 - [x] Update helper contracts, architecture, guide, repository rules, and
   browser scenarios for Lit components.
+- [x] Separate DOM resource ownership from Phoenix mounting with a reactive
+  controller; keep commands scoped to each component's hook and share keyboard
+  focus navigation and document mode policy.
+- [x] Cover pre-mount submission/toast timing, import execution failures, copy
+  feedback after reconnection, and native modal/focus restoration on moves.
 - [x] Complete the full LiveView/UI/Kit suites, strict documentation build, and
   wheel/sdist verification with local modules and their license included.

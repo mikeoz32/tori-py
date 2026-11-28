@@ -27,6 +27,12 @@ one package does not require the same change in every package.
 
 ### Fixed
 
+- LiveView UI waits for mounted Phoenix hooks before submitting composers or
+  starting toast countdowns, rejects failed module execution during startup,
+  clears copy feedback on removal, and restores modal focus and top-layer
+  membership when open dialogs move. Phoenix integration uses a dedicated Lit
+  controller; widgets execute commands through their own hooks, and keyboard
+  navigation and document mode policy are shared.
 - The OpenAI-compatible example keeps distinct Kit tool-call IDs across model
   requests when a provider omits or reuses its wire IDs.
 - LiveView UI nested dialog dismissal, toast hover/focus pause coordination,
