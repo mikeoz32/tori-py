@@ -96,9 +96,13 @@ architecture is maintained in
     state, real removals release resources, and reconnects restore behavior.
     A Lit controller owns Phoenix mounting/readiness and commands independently
     of DOM resource cleanup. Composers and toast timers wait for their hook;
-    socket disconnection pauses dependent behavior. Moving an open dialog
-    restores native modality and focus, including nested dialogs, without a
-    close event. Cancelled copy-feedback timers leave no stale success state.
+    socket disconnection pauses network-dependent behavior while local commands
+    remain usable through the mounted hook. Moving open UI dialogs restores
+    native modality and opening order, independently of their DOM order,
+    including nested dialogs, without a close event. A document-scoped modal
+    stack releases closed/removed entries. Focus restoration respects an
+    application-selected target. Cancelled copy-feedback timers leave no
+    stale success state.
     A small document bootstrap owns mode validation/storage and applies the
     stored visitor mode before paint. Tabs and menus share focus navigation.
     The core client announces `tori-live:ready` after loading the official APIs

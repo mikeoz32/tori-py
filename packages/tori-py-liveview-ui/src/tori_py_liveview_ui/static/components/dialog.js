@@ -1,7 +1,9 @@
 import {ToriLiveElement} from "./live-element.js";
+import {modalStackFor} from "./modal-stack.js";
 
 export class ToriDialog extends ToriLiveElement {
   connect() {
+    this.stack = modalStackFor(this.ownerDocument);
     this.listen(this, "tori-ui:open", (event) => {
       const dialog = this.dialog;
       if (event.target !== dialog && event.target !== this) return;
@@ -26,16 +28,27 @@ export class ToriDialog extends ToriLiveElement {
     });
     this.observe(this, {childList: true, subtree: true, attributes: true,
       attributeFilter: ["data-tori-ui-open"]});
+    this.listen(this, "beforetoggle", (event) => {
+      if (event.target === this.dialog && event.newState === "open" && !this.restoringModal) {
+        this.beginOpen();
+      }
+    }, {capture: true});
     this.listen(this, "focusin", (event) => {
       if (event.target instanceof Element && event.target.closest("dialog") === this.dialog) {
         this.focusedControl = event.target;
+        if (!this.restoringModal && this.dialog.matches(":modal") && !this.stack.has(this)) {
+          this.stack.opened(this);
+        }
       }
     });
     this.listen(this, "close", (event) => {
       if (event.target !== this.dialog || this.dialog.open) return;
       const opener = this.restoreOpener ? this.opener : null;
+      const active = this.ownerDocument.activeElement;
+      const lostFocus = active === this.ownerDocument.body || this.dialog.contains(active);
+      this.stack.closed(this);
       this.resetFocus();
-      if (opener?.isConnected) opener.focus({preventScroll: true});
+      if (lostFocus && opener?.isConnected) opener.focus({preventScroll: true});
     }, {capture: true});
   }
 
@@ -44,16 +57,39 @@ export class ToriDialog extends ToriLiveElement {
   show() {
     const dialog = this.dialog;
     if (!dialog || !this.isConnected || dialog.matches(":modal")) return;
-    const focused = dialog.open ? this.focusedControl : null;
-    // DOM removal clears the top layer but retains open. Avoid emitting a
-    // synthetic close event while restoring native modality after a move.
     if (dialog.open) {
-      this.restoreOpener = true;
-      dialog.removeAttribute("open");
+      if (!this.stack.has(this)) this.stack.opened(this);
+      this.stack.restore();
     } else {
-      this.opener = document.activeElement;
-      this.restoreOpener = false;
+      this.beginOpen();
+      dialog.showModal();
+      if (dialog.matches(":modal") && !this.stack.has(this)) this.stack.opened(this);
     }
+  }
+
+  beginOpen() {
+    this.stack.closed(this);
+    this.opener = this.ownerDocument.activeElement;
+    this.restoreOpener = false;
+  }
+
+  prepareModalRestore() {
+    this.restoringModal = true;
+    this.restoreOpener = true;
+    const dialog = this.dialog;
+    if (dialog.matches(":modal")) {
+      // A still-modal dialog above a moved one must leave the top layer too.
+      // Reinsert the same node at the same position, without a close event.
+      const parent = dialog.parentNode;
+      const next = dialog.nextSibling;
+      dialog.remove();
+      parent.insertBefore(dialog, next);
+    }
+    dialog.removeAttribute("open");
+  }
+
+  restoreModal(focused) {
+    const dialog = this.dialog;
     dialog.showModal();
     if (focused?.isConnected && dialog.contains(focused)) focused.focus({preventScroll: true});
   }
@@ -74,6 +110,7 @@ export class ToriDialog extends ToriLiveElement {
   }
 
   disconnect() {
+    this.stack.closed(this);
     this.dialog?.close();
     this.resetFocus();
   }

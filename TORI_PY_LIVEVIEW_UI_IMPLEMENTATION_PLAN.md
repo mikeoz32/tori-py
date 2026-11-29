@@ -248,7 +248,7 @@ Architecture:
 - Arbitrary attribute/class extension APIs and a global design reset.
 
 
-## LVUI20: Lit Web Components
+## LVUI21: Lit Web Components
 
 - [x] Keep Python helper signatures and native form/dialog semantics while
   emitting `tori-ui-*` elements for behaviors that need JavaScript.
@@ -269,5 +269,8 @@ Architecture:
   focus navigation and document mode policy.
 - [x] Cover pre-mount submission/toast timing, import execution failures, copy
   feedback after reconnection, and native modal/focus restoration on moves.
+- [x] Keep local hook commands usable offline, preserve modal opening order
+  across native moves and server patches, and respect application focus after
+  closing a moved dialog. Cover both Phoenix commands and native dialog APIs.
 - [x] Complete the full LiveView/UI/Kit suites, strict documentation build, and
   wheel/sdist verification with local modules and their license included.

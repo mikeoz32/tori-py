@@ -27,6 +27,9 @@ one package does not require the same change in every package.
 
 ### Fixed
 
+- LiveView UI keeps mounted-hook local commands usable while disconnected,
+  preserves dialog opening order across DOM moves and server patches, and
+  respects explicitly selected application focus after closing moved dialogs.
 - LiveView UI waits for mounted Phoenix hooks before submitting composers or
   starting toast countdowns, rejects failed module execution during startup,
   clears copy feedback on removal, and restores modal focus and top-layer

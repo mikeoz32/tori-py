@@ -569,16 +569,25 @@ cancelled. Reconnecting creates a fresh resource scope. Event delegation
 follows replaced controls rather than keeping stale references; delayed
 clipboard completions cannot update a disconnected element. Dialogs restore
 native top-layer membership and their focused control after a synchronous move,
-including nested dialogs, without emitting a close event. Closing a moved
-dialog still returns focus to the control that originally opened it.
+including nested dialogs, without emitting a close event. A document-scoped
+UI modal stack records successful opening order independently of DOM order.
+Repairs are batched after moves and restore the affected dialogs from bottom
+to top. A still-modal dialog above a moved one is briefly removed and reinserted
+at the same DOM position before reopening, retaining the native node and all
+server-owned content. Closed and removed entries leave the stack. Closing a
+moved dialog returns focus to its original opener only when focus was lost;
+an element explicitly focused by the application keeps focus.
 
 `ToriLiveElement` composes a Lit `PhoenixController` for server-identified
 elements. Only the controller calls the public Phoenix `createHook` and hook
-command APIs. It distinguishes DOM connection from hook mounting and socket
-reconnection. Native controls use `ToriElement` without a transport dependency.
+command APIs. It distinguishes DOM connection, hook mounting, and socket
+connectivity. A mounted hook remains mounted through a socket disconnection;
+its local commands stay usable. Native controls use `ToriElement` without a
+transport dependency.
 Composers block submission until their hook is ready; toast countdowns wait
 for mounting and pause during socket disconnection. Popups and app shells
-execute commands through their own hook rather than a global socket alias.
+execute commands through their own hook, including while offline, rather than
+a global socket alias.
 Tabs and menus share focus-index calculation while keeping activation local.
 
 The document bootstrap owns mode validation and storage, applies the stored

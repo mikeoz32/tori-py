@@ -24,6 +24,7 @@ from tori_py_liveview_ui import (
     button,
     card,
     chat_message,
+    close_overlay,
     code_block,
     composer,
     confirm_dialog,
@@ -144,12 +145,63 @@ class OwnershipLive(UiLiveView):
         )
 
 
+@live_view("/dialog-stack")
+class DialogStackLive(UiLiveView):
+    def __init__(self) -> None:
+        self.reversed = False
+
+    async def handle_event(self, event: str, value: object) -> None:
+        if event == "reorder-dialogs":
+            self.reversed = not self.reversed
+        else:
+            await super().handle_event(event, value)
+
+    def render(self):
+        dialogs = [
+            modal(
+                stack(
+                    [
+                        button("Open B from A", event=open_overlay("dialog-b")),
+                        button("Reorder dialogs", event="reorder-dialogs"),
+                        t'<input id="field-a" aria-label="Field A">',
+                    ]
+                ),
+                id="dialog-a",
+                title="A",
+            ),
+            modal(
+                stack(
+                    [
+                        button("Open A from B", event=open_overlay("dialog-a")),
+                        button("Reorder dialogs", event="reorder-dialogs"),
+                        t'<input id="field-b" aria-label="Field B">',
+                    ]
+                ),
+                id="dialog-b",
+                title="B",
+            ),
+        ]
+        if self.reversed:
+            dialogs.reverse()
+        order = "reversed" if self.reversed else "original"
+        content = stack(
+            [
+                button("Open A", event=open_overlay("dialog-a")),
+                button("Open B", event=open_overlay("dialog-b")),
+                t'<output id="dialog-order">{order}</output>',
+                *dialogs,
+            ]
+        )
+        return t'<div id="dialog-stack">{content}</div>'
+
+
 @pytest.fixture(scope="module")
 def regression_url() -> Iterator[str]:
     @module(
         imports=[
             LiveViewModule.for_root(
-                LiveViewOptions(secret="r" * 32), pages=[RegressionLive, OwnershipLive]
+                LiveViewOptions(secret="r" * 32),
+                pages=[RegressionLive, OwnershipLive, DialogStackLive],
             ),
             LiveViewUiModule.for_root(),
         ]
@@ -646,3 +698,145 @@ def test_popup_and_shell_execute_commands_through_their_own_hooks(
     page.evaluate('window.dispatchEvent(new CustomEvent("phx:navigate"))')
     expect(shell).to_have_class("tori-ui-app-shell")
     assert errors == []
+
+
+@pytest.mark.parametrize("action", ["escape", "selection", "focusout"])
+def test_popup_local_commands_work_without_a_server_connection(
+    page: Page, regression_url: str, action: str
+) -> None:
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(regression_url.removesuffix("/regressions") + "/ownership")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    trigger = page.get_by_role("button", name="Actions", exact=True)
+    trigger.click()
+    first = page.get_by_role("menuitem", name="First choice", exact=True)
+    expect(first).to_be_focused()
+    page.evaluate("globalThis.liveSocket.disconnect()")
+    page.wait_for_function("!document.querySelector('#own-menu').phoenix.ready")
+    if action == "escape":
+        first.press("Escape")
+    elif action == "selection":
+        first.click()
+    else:
+        page.locator("#own-shell-main").focus()
+    expect(trigger).to_have_attribute("aria-expanded", "false")
+    assert errors == []
+
+
+def test_shell_local_commands_work_without_a_server_connection(
+    page: Page, regression_url: str
+) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(regression_url.removesuffix("/regressions") + "/ownership")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    page.get_by_role("button", name="Menu", exact=True).click()
+    shell = page.locator("#own-shell")
+    expect(shell).to_have_class("tori-ui-app-shell tori-ui-app-shell--sidebar-open")
+    page.evaluate("globalThis.liveSocket.disconnect()")
+    page.wait_for_function("!document.querySelector('#own-shell').phoenix.ready")
+    page.evaluate('window.dispatchEvent(new CustomEvent("phx:navigate"))')
+    expect(shell).to_have_class("tori-ui-app-shell")
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+@pytest.mark.parametrize("move", ["container", "lower", "upper", "server"])
+@pytest.mark.parametrize("opening", ["phoenix", "native"])
+def test_dialog_stack_preserves_open_order_across_moves(
+    page: Page, regression_url: str, first: str, move: str, opening: str
+) -> None:
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(regression_url.removesuffix("/regressions") + "/dialog-stack")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    last = "b" if first == "a" else "a"
+    initial_opener = page.get_by_role(
+        "button", name=f"Open {first.upper()}", exact=True
+    )
+    if opening == "phoenix":
+        initial_opener.click()
+    else:
+        initial_opener.focus()
+        page.locator(f"#dialog-{first}").evaluate("dialog => dialog.showModal()")
+    opener = page.get_by_role(
+        "button", name=f"Open {last.upper()} from {first.upper()}", exact=True
+    )
+    if opening == "phoenix":
+        opener.click()
+    else:
+        opener.focus()
+        page.locator(f"#dialog-{last}").evaluate("dialog => dialog.showModal()")
+    focused = page.locator(f"#field-{last}")
+    focused.focus()
+    target = (
+        "#dialog-stack"
+        if move == "container"
+        else f"#dialog-{first if move == 'lower' else last}-component"
+    )
+    page.evaluate("""() => {
+      window.stackCloseEvents = 0;
+      document.addEventListener('close', () => window.stackCloseEvents++, true);
+    }""")
+    for attempt in range(2):
+        if move == "server":
+            page.locator(f"#dialog-{last}").get_by_role(
+                "button", name="Reorder dialogs", exact=True
+            ).evaluate("button => button.click()")
+            expect(page.locator("#dialog-order")).to_have_text(
+                "reversed" if attempt == 0 else "original"
+            )
+        else:
+            page.locator(target).evaluate("""async element => {
+          const parent = element.parentElement;
+          parent.append(document.createElement('span'));
+          parent.append(element);
+          await Promise.all([...document.querySelectorAll('tori-ui-dialog')]
+            .map(dialog => dialog.updateComplete));
+        }""")
+        expect(page.locator("#dialog-a:modal")).to_be_visible()
+        expect(page.locator("#dialog-b:modal")).to_be_visible()
+        expect(focused).to_be_focused()
+        page.locator(f"#field-{first}").evaluate("element => element.focus()")
+        expect(focused).to_be_focused()
+        assert page.evaluate("window.stackCloseEvents") == 0
+    page.locator(f"#dialog-{last}").press("Escape")
+    expect(page.locator(f"#dialog-{last}")).not_to_be_visible()
+    expect(page.locator(f"#dialog-{first}:modal")).to_be_visible()
+    expect(opener).to_be_focused()
+    page.locator(f"#dialog-{first}").press("Escape")
+    expect(page.locator(f"#dialog-{first}")).not_to_be_visible()
+    expect(initial_opener).to_be_focused()
+    assert errors == []
+
+
+@pytest.mark.parametrize("close", ["native", "phoenix"])
+def test_moved_dialog_respects_application_focus_after_closing(
+    regression_page: Page, close: str
+) -> None:
+    page = regression_page
+    page.get_by_role("button", name="Open parent", exact=True).click()
+    page.locator("#parent-component").evaluate("""async element => {
+      element.parentElement.append(element);
+      await element.updateComplete;
+    }""")
+    command = close_overlay("parent").focus(to="#focus-after-close").encode()
+    page.evaluate(
+        """async ({close, command}) => {
+          const dialog = document.querySelector('#parent');
+          const chosen = [...document.querySelectorAll('button')]
+            .find(button => button.textContent === 'Outside');
+          chosen.id = 'focus-after-close';
+          const closed = new Promise(resolve => {
+            dialog.addEventListener('close', resolve, {once:true});
+          });
+          if (close === 'native') {
+            dialog.close();
+            chosen.focus();
+          } else {
+            globalThis.liveSocket.execJS(dialog, command);
+          }
+          await closed;
+        }""",
+        {"close": close, "command": command},
+    )
+    expect(page.locator("#focus-after-close")).to_be_focused()

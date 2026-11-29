@@ -4,10 +4,11 @@ export class PhoenixController {
   constructor(host) {
     this.host = host;
     this.mounted = false;
+    this.connected = false;
     host.addController(this);
   }
 
-  get ready() { return this.mounted && this.host.isConnected; }
+  get ready() { return this.mounted && this.connected && this.host.isConnected; }
 
   hostConnected() {
     if (this.hook) return;
@@ -23,20 +24,21 @@ export class PhoenixController {
   hostDisconnected() { this.waiting?.abort(); }
 
   attach() {
-    const mounted = (value) => {
-      this.mounted = value;
+    const connected = (value) => {
+      this.connected = value;
       this.host.requestUpdate();
     };
     this.hook = globalThis.LiveView.createHook(this.host, {
-      mounted: () => mounted(true),
+      mounted: () => { this.mounted = true; connected(true); },
       updated: () => this.host.requestUpdate(),
-      destroyed: () => mounted(false),
-      disconnected: () => mounted(false),
-      reconnected: () => mounted(true),
+      destroyed: () => { this.mounted = false; connected(false); },
+      disconnected: () => connected(false),
+      reconnected: () => connected(true),
     });
   }
 
   exec(command) {
-    if (this.ready && command) this.hook.js().exec(command);
+    // Local Phoenix commands remain usable while the socket is disconnected.
+    if (this.mounted && this.host.isConnected && command) this.hook.js().exec(command);
   }
 }
