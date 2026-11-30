@@ -27,6 +27,10 @@ one package does not require the same change in every package.
 
 ### Fixed
 
+- LiveView UI initially open dialogs wait for the first Phoenix patch, composer
+  drafts survive socket closure before hook notification, and toast expiry
+  checks live connectivity. Copy controls retain their own Phoenix click
+  boundary, and confirmation dismissal excludes nested dialog controls.
 - LiveView UI keeps mounted-hook local commands usable while disconnected,
   preserves dialog opening order across DOM moves and server patches, and
   respects explicitly selected application focus after closing moved dialogs.

@@ -8,7 +8,11 @@ export class PhoenixController {
     host.addController(this);
   }
 
-  get ready() { return this.mounted && this.connected && this.host.isConnected; }
+  get ready() {
+    // Phoenix delays disconnected() while its loading indicator waits. Check
+    // the underlying socket too so that interval cannot accept a submission.
+    return this.mounted && this.connected && this.host.isConnected && this.hook.liveSocket.isConnected();
+  }
 
   hostConnected() {
     if (this.hook) return;

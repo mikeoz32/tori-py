@@ -97,7 +97,10 @@ architecture is maintained in
     A Lit controller owns Phoenix mounting/readiness and commands independently
     of DOM resource cleanup. Composers and toast timers wait for their hook;
     socket disconnection pauses network-dependent behavior while local commands
-    remain usable through the mounted hook. Moving open UI dialogs restores
+    remain usable through the mounted hook. Readiness checks the hook's public
+    LiveSocket immediately, without waiting for delayed disconnect callbacks;
+    toast expiry also rechecks it before dispatching a dismiss click.
+    Moving open UI dialogs restores
     native modality and opening order, independently of their DOM order,
     including nested dialogs, without a close event. A document-scoped modal
     stack releases closed/removed entries. Focus restoration respects an
@@ -117,7 +120,9 @@ architecture is maintained in
     requires a label.
 17. `copy_button` and `code_block` copy through `tori-ui-copy`, whose `to`
     and `scope` attributes select the source. The native button keeps its
-    accessible name and announces the result. `mode_toggle` applies and stores the visitor's mode in the
+    accessible name and announces the result. An empty Phoenix click binding
+    prevents copying from invoking an ancestor click action while preserving
+    click-away handling. `mode_toggle` applies and stores the visitor's mode in the
     browser. Neither notifies the page.
 18. `app_shell` renders the main landmark in a viewport-filling grid. Below
     56rem its sidebar opens over the content through `JS` commands; the open
@@ -167,7 +172,9 @@ architecture is maintained in
     `open` the browser owns their state and `open_overlay` and `close_overlay`
     return the commands that change it; with `open` the page owns it and hears
     dismissal through `close_event`. Every way of closing presses the dialog's
-    own dismiss control.
+    own dismiss control, excluding controls in nested dialogs. Server-owned
+    initial open state is applied after the Phoenix hook mounts, once the first
+    join patch has installed native `open` attribute protection.
 30. Dropdowns and popovers open through `JS` commands and close on Escape, on
     a click outside, and when the focus leaves; a dropdown is a `menu` with
     arrow-key navigation that also closes on a choice.

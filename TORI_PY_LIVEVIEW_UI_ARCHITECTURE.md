@@ -557,9 +557,15 @@ The composer wrapper has `id="<id>-component"`, `max-rows`, and a boolean
 `busy` attribute. The native form keeps the caller's `id` and Phoenix event
 bindings. Dialog wrappers similarly use `<id>-component` while the dialog
 keeps the caller's `id`, so `open_overlay()` and `close_overlay()` keep their
-existing targets. Copy elements expose the selector as `to` and its scope as
+existing targets. Server-controlled dialogs first apply their open state after
+their Phoenix hook mounts, so the initial join patch installs the native
+`open` attribute protection before the browser adds it. Dismiss controls are
+selected within their owning native dialog, excluding nested dialogs.
+Copy elements expose the selector as `to` and its scope as
 `scope` (`document`, `closest`, or `inner`). All generated attributes remain
-escaped, and template slots remain server-rendered.
+escaped, and template slots remain server-rendered. A copy button has an empty
+Phoenix click command to isolate it from ancestor click bindings while keeping
+Phoenix's click-away handling.
 
 `ToriElement` owns DOM resource lifetimes. Cleanup is deferred one microtask
 after disconnection so a synchronous DOM move preserves countdowns and scroll
@@ -581,11 +587,15 @@ an element explicitly focused by the application keeps focus.
 `ToriLiveElement` composes a Lit `PhoenixController` for server-identified
 elements. Only the controller calls the public Phoenix `createHook` and hook
 command APIs. It distinguishes DOM connection, hook mounting, and socket
-connectivity. A mounted hook remains mounted through a socket disconnection;
+connectivity. Readiness checks the underlying hook's public LiveSocket as well
+as hook callbacks, which may report disconnection after the loading delay.
+A mounted hook remains mounted through a socket disconnection;
 its local commands stay usable. Native controls use `ToriElement` without a
 transport dependency.
 Composers block submission until their hook is ready; toast countdowns wait
-for mounting and pause during socket disconnection. Popups and app shells
+for mounting and pause during socket disconnection. A toast rechecks readiness
+when its timer expires, preserving the remaining countdown if the socket has
+closed before the hook's disconnect callback. Popups and app shells
 execute commands through their own hook, including while offline, rather than
 a global socket alias.
 Tabs and menus share focus-index calculation while keeping activation local.

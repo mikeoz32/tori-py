@@ -236,6 +236,8 @@ def copy_button(
             "class": class_name,
             # The name stays the same while the visible label reports success.
             "aria-label": label,
+            # Own the Phoenix click binding without suppressing click-away.
+            "phx-click": JS(),
             "data-tori-ui-copied-label": copied_label,
         }
     )

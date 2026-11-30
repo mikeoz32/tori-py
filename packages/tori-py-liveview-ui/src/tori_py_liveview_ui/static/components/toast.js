@@ -40,6 +40,7 @@ export class ToriToast extends ToriLiveElement {
     if (!this.phoenix.ready || this.timer !== null || this.hovered || this.focused || !(this.remaining > 0)) return;
     this.started = Date.now();
     this.timer = this.later(() => {
+      if (!this.phoenix.ready) { this.pause(); return; }
       this.timer = null;
       this.remaining = 0;
       this.querySelector(".tori-ui-toast__dismiss")?.click();

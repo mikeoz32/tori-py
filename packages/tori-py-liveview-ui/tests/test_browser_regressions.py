@@ -12,7 +12,14 @@ import uvicorn
 from playwright.sync_api import Page, Route, expect
 from tori_py import NestApplication, module
 from tori_py.starlette import StarletteAdapter, asgi
-from tori_py_liveview import JS, LiveViewModule, LiveViewOptions, fragment, live_view
+from tori_py_liveview import (
+    JS,
+    LiveViewModule,
+    LiveViewOptions,
+    MountContext,
+    fragment,
+    live_view,
+)
 from tori_py_liveview_ui import (
     LiveViewUiModule,
     Skin,
@@ -28,6 +35,8 @@ from tori_py_liveview_ui import (
     code_block,
     composer,
     confirm_dialog,
+    copy_button,
+    drawer,
     dropdown,
     markdown,
     menu_item,
@@ -195,13 +204,108 @@ class DialogStackLive(UiLiveView):
         return t'<div id="dialog-stack">{content}</div>'
 
 
+@live_view("/initial-dialog")
+class InitialDialogLive(UiLiveView):
+    def __init__(self) -> None:
+        self.kind = "modal"
+        self.open = True
+        self.revision = 0
+        self.dismissals = 0
+
+    async def mount(self, context: MountContext) -> None:
+        self.kind = context.query_params.get("kind", "modal")
+
+    async def handle_event(self, event: str, value: object) -> None:
+        match event:
+            case "refresh":
+                self.revision += 1
+            case "close-dialog":
+                self.open = False
+                self.dismissals += 1
+            case "open-dialog":
+                self.open = True
+            case _:
+                await super().handle_event(event, value)
+
+    def render(self):
+        content = button("Refresh dialog", event="refresh")
+        if self.kind == "nested":
+            content = fragment(
+                [
+                    content,
+                    button("Open inner", event=open_overlay("inner")),
+                    modal("Inner content", id="inner", title="Inner"),
+                ]
+            )
+        if self.kind in ("confirm", "nested"):
+            dialog = confirm_dialog(
+                content,
+                id="initial",
+                title="Initially open",
+                open=self.open,
+                confirm_event="close-dialog",
+                cancel_event="close-dialog",
+            )
+        else:
+            render = drawer if self.kind == "drawer" else modal
+            dialog = render(
+                content,
+                id="initial",
+                title="Initially open",
+                open=self.open,
+                close_event="close-dialog",
+            )
+        return stack(
+            [
+                button("Open dialog", event="open-dialog"),
+                dialog,
+                t'<output id="revision">{self.revision}</output>',
+                t'<output id="dismissals">{self.dismissals}</output>',
+            ]
+        )
+
+
+@live_view("/copy-boundary")
+class CopyBoundaryLive(UiLiveView):
+    def __init__(self) -> None:
+        self.activations = 0
+
+    async def handle_event(self, event: str, value: object) -> None:
+        if event == "activate":
+            self.activations += 1
+        else:
+            await super().handle_event(event, value)
+
+    def render(self):
+        copy = copy_button(to="#copy-source")
+        return fragment(
+            [
+                dropdown(
+                    "Copy menu",
+                    [menu_item("Choice", event=JS())],
+                    id="copy-menu",
+                ),
+                t'<div id="copy-parent" phx-click="activate">'
+                t'<p id="copy-source">Copy this content</p>{copy}'
+                t'<button type="button">Activate parent</button></div>',
+                t'<output id="activations">{self.activations}</output>',
+            ]
+        )
+
+
 @pytest.fixture(scope="module")
 def regression_url() -> Iterator[str]:
     @module(
         imports=[
             LiveViewModule.for_root(
                 LiveViewOptions(secret="r" * 32),
-                pages=[RegressionLive, OwnershipLive, DialogStackLive],
+                pages=[
+                    RegressionLive,
+                    OwnershipLive,
+                    DialogStackLive,
+                    InitialDialogLive,
+                    CopyBoundaryLive,
+                ],
             ),
             LiveViewUiModule.for_root(),
         ]
@@ -840,3 +944,145 @@ def test_moved_dialog_respects_application_focus_after_closing(
         {"close": close, "command": command},
     )
     expect(page.locator("#focus-after-close")).to_be_focused()
+
+
+@pytest.mark.parametrize("kind", ["modal", "drawer", "confirm"])
+@pytest.mark.parametrize("hold_startup", [False, True])
+def test_initial_open_dialog_survives_the_first_phoenix_patch(
+    page: Page, regression_url: str, kind: str, hold_startup: bool
+) -> None:
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    if hold_startup:
+        page.add_init_script("""globalThis.ToriLiveReady = new Promise(resolve => {
+          window.finishSetup = resolve;
+        });""")
+    page.goto(
+        regression_url.removesuffix("/regressions") + f"/initial-dialog?kind={kind}"
+    )
+    if hold_startup:
+        page.wait_for_function("Boolean(customElements.get('tori-ui-dialog'))")
+        page.locator("#initial-component").evaluate("element => element.updateComplete")
+        expect(page.locator("#initial:modal")).to_have_count(0)
+        page.get_by_role("button", name="Open dialog", exact=True).focus()
+        expect(
+            page.get_by_role("button", name="Open dialog", exact=True)
+        ).to_be_focused()
+        page.evaluate("finishSetup()")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    expect(page.locator("#initial:modal")).to_be_visible()
+    expect(page.locator("#initial")).to_have_attribute("open", "")
+    for revision in range(1, 3):
+        page.get_by_role("button", name="Refresh dialog", exact=True).click()
+        expect(page.locator("#revision")).to_have_text(str(revision))
+        expect(page.locator("#initial:modal")).to_be_visible()
+    page.locator("#initial").press("Escape")
+    expect(page.locator("#dismissals")).to_have_text("1")
+    expect(page.locator("#initial:modal")).to_have_count(0)
+    page.get_by_role("button", name="Open dialog", exact=True).click()
+    expect(page.locator("#initial:modal")).to_be_visible()
+    assert errors == []
+
+
+@pytest.mark.parametrize("submit", ["enter", "button"])
+def test_composer_keeps_its_draft_when_socket_closes_before_hook_notification(
+    regression_page: Page, submit: str
+) -> None:
+    page = regression_page
+    field = page.locator("#probe-one-input")
+    field.fill("Draft during disconnect")
+    page.evaluate(
+        """submit => {
+          globalThis.liveSocket.disconnect();
+          if (submit === 'enter') {
+            document.querySelector('#probe-one-input').dispatchEvent(
+              new KeyboardEvent('keydown', {
+                key:'Enter', bubbles:true, cancelable:true,
+              }),
+            );
+          } else {
+            document.querySelector('#probe-one button[type=submit]').click();
+          }
+        }""",
+        submit,
+    )
+    page.wait_for_function(
+        "!document.querySelector('#probe-one-component').phoenix.connected"
+    )
+    expect(field).to_have_value("Draft during disconnect")
+    expect(page.locator("#submissions")).to_have_text("0")
+    page.evaluate("globalThis.liveSocket.connect()")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    field.press("Enter")
+    expect(page.locator("#submissions")).to_have_text("1")
+    expect(field).to_have_value("")
+
+
+def test_toast_expiry_waits_for_connectivity_before_hook_notification(
+    unmounted_page: Page,
+) -> None:
+    page = unmounted_page
+    page.mouse.move(0, 0)
+    page.evaluate("window.finishApplicationSetup()")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    notice = page.locator("#ready-notice")
+    notice.evaluate("""async element => {
+      await element.updateComplete;
+      window.dismissals = 0;
+      element.addEventListener('click', event => {
+        if (event.target.closest('.tori-ui-toast__dismiss')) window.dismissals++;
+      });
+    }""")
+    page.clock.fast_forward(900)
+    page.evaluate("globalThis.liveSocket.disconnect()")
+    page.clock.fast_forward(150)
+    expect(notice).to_be_visible()
+    assert page.evaluate("window.dismissals") == 0
+    page.clock.fast_forward(5000)
+    page.evaluate("globalThis.liveSocket.connect()")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    page.clock.fast_forward(1300)
+    expect(notice).not_to_be_visible()
+    assert page.evaluate("window.dismissals") == 1
+
+
+@pytest.mark.parametrize("inner_opened", [False, True])
+@pytest.mark.parametrize("dismiss", ["escape", "backdrop"])
+def test_confirmation_dismisses_itself_instead_of_its_nested_modal(
+    page: Page, regression_url: str, inner_opened: bool, dismiss: str
+) -> None:
+    page.goto(
+        regression_url.removesuffix("/regressions") + "/initial-dialog?kind=nested"
+    )
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    expect(page.locator("#initial:modal")).to_be_visible()
+    if inner_opened:
+        page.get_by_role("button", name="Open inner", exact=True).click()
+        expect(page.locator("#inner:modal")).to_be_visible()
+        page.locator("#inner").press("Escape")
+        expect(page.locator("#inner")).not_to_be_visible()
+        expect(page.locator("#dismissals")).to_have_text("0")
+    if dismiss == "escape":
+        page.locator("#initial").press("Escape")
+    else:
+        page.mouse.click(1, 1)
+    expect(page.locator("#dismissals")).to_have_text("1")
+    expect(page.locator("#initial:modal")).to_have_count(0)
+
+
+def test_copy_has_its_own_phoenix_click_boundary_and_keeps_click_away(
+    page: Page, regression_url: str
+) -> None:
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.goto(regression_url.removesuffix("/regressions") + "/copy-boundary")
+    expect(page.locator("[data-phx-session]")).to_have_class("phx-connected")
+    menu = page.get_by_role("button", name="Copy menu", exact=True)
+    menu.click()
+    expect(menu).to_have_attribute("aria-expanded", "true")
+    copy = page.get_by_role("button", name="Copy", exact=True)
+    copy.click()
+    expect(copy).to_have_attribute("data-tori-ui-copied", "")
+    expect(menu).to_have_attribute("aria-expanded", "false")
+    assert page.evaluate("navigator.clipboard.readText()") == "Copy this content"
+    page.get_by_role("button", name="Activate parent", exact=True).click()
+    expect(page.locator("#activations")).to_have_text("1")

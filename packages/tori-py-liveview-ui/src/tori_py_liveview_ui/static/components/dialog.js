@@ -96,14 +96,17 @@ export class ToriDialog extends ToriLiveElement {
 
   dismiss() {
     const dialog = this.dialog;
-    if (dialog?.dataset.toriUiDismissible !== "false") {
-      dialog?.querySelector("[data-tori-ui-dismiss]")?.click();
-    }
+    if (!dialog || dialog.dataset.toriUiDismissible === "false") return;
+    const control = [...dialog.querySelectorAll("[data-tori-ui-dismiss]")]
+      .find((button) => button.closest("dialog") === dialog);
+    control?.click();
   }
 
   updated() {
     const dialog = this.dialog;
-    if (!dialog || !this.isConnected) return;
+    // The initial Phoenix patch must install phx-mounted's ignored open
+    // attribute before showModal() adds it to the server-owned element.
+    if (!dialog || !this.isConnected || !this.phoenix.mounted) return;
     const wanted = dialog.dataset.toriUiOpen;
     if (wanted === "false" && dialog.open) dialog.close();
     else if (wanted === "true" || dialog.open) this.show();

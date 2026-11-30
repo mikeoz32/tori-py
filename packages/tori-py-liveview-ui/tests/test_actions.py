@@ -161,7 +161,7 @@ def test_copy_button_passes_its_target_to_the_component() -> None:
     assert result.startswith(
         '<tori-ui-copy to="#snippet" scope="document"><button type="button" '
         'class="tori-ui-button tori-ui-button--ghost tori-ui-button--sm '
-        'tori-ui-copy-button" aria-label="Copy code" '
+        'tori-ui-copy-button" aria-label="Copy code" phx-click="[]" '
         'data-tori-ui-copied-label="Done">'
     )
     assert f"{_render(icon('copy', size='sm'))}Copy code</span>" in result
