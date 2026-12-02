@@ -9,6 +9,7 @@ export class ToriPopup extends ToriLiveElement {
       if (!this.isOpen || !(event.target instanceof Element) || event.target.closest("tori-ui-popup") !== this) return;
       const trigger = this.querySelector("[aria-expanded]");
       if (event.key === "Escape") {
+        event.preventDefault();
         event.stopPropagation();
         this.close();
         trigger?.focus();

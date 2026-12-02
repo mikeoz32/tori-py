@@ -43,6 +43,7 @@ from tori_py_liveview_ui import (
     message_actions,
     modal,
     open_overlay,
+    popover,
     stack,
     themed,
     toast,
@@ -99,6 +100,17 @@ class RegressionLive(UiLiveView):
                         [
                             button("Open confirmation", event=open_overlay("child")),
                             code_block("nested()"),
+                            dropdown(
+                                "Nested actions",
+                                [menu_item("Nested choice", event=JS())],
+                                id="dialog-menu",
+                            ),
+                            popover(
+                                "Nested popover",
+                                button("Panel action", event=JS()),
+                                id="dialog-popover",
+                                panel_label="Nested panel",
+                            ),
                             confirm_dialog(
                                 "Child body",
                                 title="Confirm",
@@ -1086,3 +1098,46 @@ def test_copy_has_its_own_phoenix_click_boundary_and_keeps_click_away(
     assert page.evaluate("navigator.clipboard.readText()") == "Copy this content"
     page.get_by_role("button", name="Activate parent", exact=True).click()
     expect(page.locator("#activations")).to_have_text("1")
+
+
+@pytest.mark.parametrize("popup", ["menu", "popover"])
+@pytest.mark.parametrize("offline", [False, True])
+def test_escape_closes_only_the_popup_before_its_parent_dialog(
+    regression_page: Page, popup: str, offline: bool
+) -> None:
+    page = regression_page
+    opener = page.get_by_role("button", name="Open parent", exact=True)
+    opener.click()
+    trigger = page.get_by_role(
+        "button",
+        name="Nested actions" if popup == "menu" else "Nested popover",
+        exact=True,
+    )
+    trigger.click()
+    expect(trigger).to_have_attribute("aria-expanded", "true")
+    target = (
+        page.get_by_role("menuitem", name="Nested choice", exact=True)
+        if popup == "menu"
+        else page.locator("#dialog-popover-panel")
+    )
+    expect(target).to_be_focused()
+    if offline:
+        page.evaluate("globalThis.liveSocket.disconnect()")
+        page.wait_for_function(
+            "!document.querySelector('#parent-component').phoenix.ready"
+        )
+    page.evaluate("""() => {
+      window.dialogClosures = 0;
+      document.querySelector('#parent').addEventListener('close', () => {
+        window.dialogClosures++;
+      });
+    }""")
+    target.press("Escape")
+    expect(trigger).to_have_attribute("aria-expanded", "false")
+    expect(trigger).to_be_focused()
+    expect(page.locator("#parent:modal")).to_be_visible()
+    assert page.evaluate("window.dialogClosures") == 0
+    trigger.press("Escape")
+    expect(page.locator("#parent")).not_to_be_visible()
+    expect(opener).to_be_focused()
+    assert page.evaluate("window.dialogClosures") == 1

@@ -27,6 +27,8 @@ one package does not require the same change in every package.
 
 ### Fixed
 
+- LiveView UI Escape closes a dropdown or popover inside a modal without
+  dismissing the parent dialog; a subsequent Escape still closes the dialog.
 - LiveView UI initially open dialogs wait for the first Phoenix patch, composer
   drafts survive socket closure before hook notification, and toast expiry
   checks live connectivity. Copy controls retain their own Phoenix click
