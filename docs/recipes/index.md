@@ -12,6 +12,7 @@ or delivery contracts.
 | [Authorization and Errors](authorization-and-errors.md) | Keep policy in a provider, enforce it with a guard, and map owned domain failures without leaking internals |
 | [External Resources](external-resources.md) | Give singleton and request resources explicit ownership and deterministic cleanup |
 | [Background Work](background-work.md) | Avoid escaped request dependencies and execute non-HTTP work in fresh tracked scopes |
+| [Cron](cron.md) | Schedule explicit provider methods and project run lifecycle events |
 
 ## Shared rules
 

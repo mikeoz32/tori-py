@@ -109,4 +109,8 @@ def test_artifacts_and_standard_library_boundary() -> None:
     assert reverse_imports
     assert {
         source.relative_to(workspace_packages).parts[0] for source in reverse_imports
-    } == {"tori-py-persistent-streams", "tori-py-persistent-streams-rabbitmq"}
+    } == {
+        "tori-py-cron",
+        "tori-py-persistent-streams",
+        "tori-py-persistent-streams-rabbitmq",
+    }

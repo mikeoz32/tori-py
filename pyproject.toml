@@ -16,6 +16,7 @@ members = [
     "packages/tori-py-liveview",
     "packages/tori-py-liveview-ui",
     "packages/tori-py-liveview-kit",
+    "packages/tori-py-cron",
 ]
 
 [tool.uv.sources]
@@ -34,6 +35,7 @@ tori-py-persistent-streams-rabbitmq = { workspace = true }
 tori-py-liveview = { workspace = true }
 tori-py-liveview-ui = { workspace = true }
 tori-py-liveview-kit = { workspace = true }
+tori-py-cron = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -48,6 +50,7 @@ dev = [
     "tori-py-liveview>=0.1.0,<0.2.0",
     "tori-py-liveview-ui[highlight,markdown]>=0.1.0,<0.2.0",
     "tori-py-liveview-kit[highlight]>=0.1.0,<0.2.0",
+    "tori-py-cron>=0.1.0,<0.2.0",
     "tori-py-framework[testing]>=0.1.0,<0.2.0",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
