@@ -30,7 +30,7 @@ from scripts.testpypi_smoke import main as run_testpypi_smoke
 
 def test_manifest_covers_family_in_topological_order() -> None:
     manifest = load_manifest()
-    assert len(manifest) == 15
+    assert len(manifest) == 16
     assert EXPECTED_ARTIFACTS == len(manifest) * 2
     names = {item.normalized_name for item in manifest}
     assert "tori-py-framework" in names

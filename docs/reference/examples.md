@@ -208,6 +208,24 @@ global stream root, in-memory adapter lifecycle, and raw, named, and Protocol
 publisher surfaces. The process intentionally uses the in-memory adapter and is
 not a RabbitMQ production test.
 
+### Cron
+
+Run the local scheduler example, the three-app typed RPC/projection demo, or
+their tests:
+
+```text
+uv run python -m examples.tori_py.cron.local
+uv run python -m examples.tori_py.cron.distributed_in_memory
+uv run pytest examples/tori_py/cron -q
+```
+
+The local app projects task requests and lifecycle events. The distributed
+demo uses separate scheduler, worker, and projection application roots with a
+shared process-local in-memory broker/log; it demonstrates composition and
+event-ID deduplication, not durability or separate-process recovery. See the
+[Cron recipe](../recipes/cron.md) for RabbitMQ Streams and Microservices
+configuration and its single-instance checkpoint limits.
+
 The [task activity tutorial](../tutorials/stream-task-activity.md) branches from
 Task API Part 1. Its tests use the in-memory adapter:
 

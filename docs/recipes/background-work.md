@@ -1,9 +1,10 @@
 # Background Work
 
-Tori Py has no built-in job queue or background-work scheduler. It provides
-application lifecycle, tracked work scopes, and optional message/stream
-integrations. The application must choose who accepts work, who owns the task,
-how shutdown drains it, and whether execution is durable.
+Tori Py core provides application lifecycle, tracked work scopes, and optional
+message/stream integrations, but no generic job queue. The optional
+[`tori-py-cron`](cron.md) package schedules code-defined provider methods
+through Persistent Streams. Other background work still needs an application-owned
+intake, task owner, shutdown policy, and durability decision.
 
 ## Do not escape request scope
 
@@ -149,6 +150,10 @@ scope cleanup. A failure after headers begin cannot be converted by filters into
 another response. `HttpResponse` intentionally has no background-task field.
 
 ## Existing durable delivery integrations
+
+For static time-based work, see the [Cron recipe](cron.md) for scheduler
+composition, run lifecycle events, idempotency boundaries, and deployment
+topology.
 
 - `tori-py-microservices` provides RPC and queue-event delivery with in-memory
   and RabbitMQ transports. RabbitMQ execution is at least once; use finite RPC

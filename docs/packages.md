@@ -1,6 +1,6 @@
 # Packages
 
-Tori Py is a family of 14 independently installable distributions. There is no
+Tori Py is a family of 16 independently installable distributions. There is no
 all-in-one metapackage: install the smallest set that owns the contracts your
 application uses. Every distribution currently requires Python `>=3.14,<3.15`,
 is typed, and is on the coordinated `0.1.0` beta release train.
@@ -24,6 +24,7 @@ is typed, and is on the coordinated `0.1.0` beta release train.
 | Framework-neutral partitioned persistent-log contracts | `tori-py-persistent-streams-core` / `tori_py_persistent_streams_core` | Defining an adapter, testing log semantics, or using opaque byte records without Tori Py | Runtime dependency-free. The included in-memory log loses all state at process exit and is not a production adapter. |
 | Typed persistent-stream handlers and publishers in Tori Py | `tori-py-persistent-streams` / `tori_py_persistent_streams` | Tori Py should discover stream controllers and own work scopes and checkpoints | Depends on Tori Py and streams core. It contains no broker driver. Delivery is at least once; failed records stop their partition. |
 | RabbitMQ native Streams adapter | `tori-py-persistent-streams-rabbitmq` / `tori_py_persistent_streams_rabbitmq` | A deployment has explicitly accepted the adapter's narrow RabbitMQ contract | Provisional. Requires RabbitMQ 4.1, the Streams plugin, CPython 3.14, and exactly `rstream==1.0.1`. Important production and cluster gates remain incomplete. |
+| Croniter-backed scheduled provider methods | `tori-py-cron` / `tori_py_cron` | [Cron recipe](recipes/cron.md): Tori providers need static `@Cron` or `@Interval` methods whose runs and outcomes are visible as stream records | Depends on Tori Py, Persistent Streams, and `croniter`. It uses one active scheduler per deployment, skips missed ticks, and does not retry ordinary task failures or require a database. |
 
 Do not choose a persistent stream for aggregate event storage merely because
 both contain events. Event sourcing owns aggregate streams and atomic expected
@@ -51,6 +52,7 @@ uv add tori-py-microservices
 uv add tori-py-persistent-streams-core
 uv add tori-py-persistent-streams
 uv add tori-py-persistent-streams-rabbitmq
+uv add tori-py-cron
 ```
 
 Framework extras are opt-in:
@@ -91,6 +93,9 @@ uv add tori-py-liveview-kit
 
 # Tori Py persistent streams with the provisional RabbitMQ adapter
 uv add tori-py-persistent-streams-rabbitmq
+
+# Tori Py cron schedules with task projections in Persistent Streams
+uv add tori-py-cron
 ```
 
 Transitive dependencies are installed by `uv`; listing them again is not
@@ -130,6 +135,8 @@ tori-py-persistent-streams-rabbitmq
   -> tori-py-persistent-streams
   -> tori-py-persistent-streams-core
   -> rstream==1.0.1
+tori-py-cron
+  -> tori-py-framework, tori-py-persistent-streams, croniter
 ```
 
 The boundaries are intentionally one-way:
@@ -151,7 +158,7 @@ The boundaries are intentionally one-way:
 
 ## Maturity and production decisions
 
-All 15 distributions are beta. Before `1.0.0`, compatible-looking APIs may still
+All 16 distributions are beta. Before `1.0.0`, compatible-looking APIs may still
 change in a minor release. Pin and test the complete resolved set in an
 application lockfile.
 

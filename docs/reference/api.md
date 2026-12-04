@@ -331,6 +331,23 @@ The lazy root facade provides:
 The lazy facade performs no broker I/O on import. Its public surface does not
 remove the adapter's provisional deployment restrictions.
 
+## `tori-py-cron`
+
+### `tori_py_cron`
+
+Principal public API:
+
+- Schedule metadata: `Cron`, `Interval`, and `OverlapPolicy`.
+- Composition and clocks: `CronModule`, `Clock`, and the default `UtcClock`.
+- Stream contracts: `cron_stream_bindings`, `CRON_REQUEST_STREAM`,
+  `CRON_EVENT_STREAM`, `TaskRunRequested`, `TaskRunEvent`, and `TaskRunState`.
+- Errors: `CronError`, `CronConfigurationError`, `CronCompilationError`, and
+  `CronExecutionError`.
+
+Register decorated providers explicitly and compose one `CronModule` with the
+application's single Persistent Streams root. See the
+[Cron recipe](../recipes/cron.md) for runtime and adapter guarantees.
+
 ## `tori-py-liveview`
 
 ### `tori_py_liveview`

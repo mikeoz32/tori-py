@@ -5,6 +5,7 @@ from explicit module composition, constructor dependency injection, deterministi
 lifecycle, and clear infrastructure boundaries. The core framework provides an
 ASGI HTTP stack; independently installable packages add CQRS, event sourcing,
 SQLAlchemy, OpenAPI, LiveView pages, microservices, and persistent streams.
+The optional cron package adds croniter-backed schedules for Tori providers.
 
 There is no package scan and no process-global provider registry. Application
 structure is compiled from public Python declarations before startup, so
@@ -72,6 +73,7 @@ HTTP-only `tori_py.asgi` are the explicit ASGI driver boundaries.
 | Event-sourced aggregates and command transactions | [Event Sourcing](techniques/event-sourcing/index.md) | `tori-py-cqrs-event-sourcing-core` and optional ToriPy integration |
 | Service RPC and broker events | [Microservices](techniques/microservices/index.md) | `tori-py-microservices` |
 | Replayable partitioned logs | [Persistent Streams](techniques/persistent-streams/index.md) | the persistent-stream package family |
+| Static scheduled provider methods | [Cron](recipes/cron.md) | `tori-py-cron` |
 | Server-rendered interactive pages | [LiveView](techniques/liveview/index.md) | `tori-py-liveview` |
 | Styled forms and layout for LiveView | [LiveView UI](techniques/liveview-ui/index.md) | `tori-py-liveview-ui` |
 | A chat page for a model, from one generator | [LiveView Kit](techniques/liveview-kit/index.md) | `tori-py-liveview-kit` |

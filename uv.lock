@@ -9,6 +9,7 @@ members = [
     "tori-py-cqrs-event-sourcing",
     "tori-py-cqrs-event-sourcing-core",
     "tori-py-cqrs-fastapi",
+    "tori-py-cron",
     "tori-py-framework",
     "tori-py-liveview",
     "tori-py-liveview-kit",
@@ -39,6 +40,7 @@ dev = [
     { name = "tori-py-cqrs-event-sourcing", editable = "packages/tori-py-cqrs-event-sourcing" },
     { name = "tori-py-cqrs-event-sourcing-core", editable = "packages/tori-py-cqrs-event-sourcing-core" },
     { name = "tori-py-cqrs-fastapi", editable = "packages/tori-py-cqrs-fastapi" },
+    { name = "tori-py-cron", editable = "packages/tori-py-cron" },
     { name = "tori-py-framework", extras = ["testing"], editable = "packages/tori-py" },
     { name = "tori-py-liveview", editable = "packages/tori-py-liveview" },
     { name = "tori-py-liveview-kit", extras = ["highlight"], editable = "packages/tori-py-liveview-kit" },
@@ -285,6 +287,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44", size = 27697, upload-time = "2022-10-25T02:36:22.414Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", size = 25335, upload-time = "2022-10-25T02:36:20.889Z" },
+]
+
+[[package]]
+name = "croniter"
+version = "7.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "python-dateutil" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/54/17/3c60d4cf8c8768f8a116328f94ddb2f205e64d5afbb1bcb85f315bfbbf42/croniter-7.0.0.tar.gz", hash = "sha256:a0b2568303c774f6a4ea2d4ce2e72b1ee911029c7070d64a1befe05cdb107f5a", size = 191123, upload-time = "2026-11-09T06:52:40.106Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4c/89/10f9987ebdef47dbe9db94e9c00dcbd91a6ff1aa46ad58bee5b50fa454c9/croniter-7.0.0-py3-none-any.whl", hash = "sha256:92090bce3cef195a037a46b78430c4cdd6250e90671d9d7dcd9e486147daaca4", size = 63225, upload-time = "2026-11-09T06:52:38.545Z" },
 ]
 
 [[package]]
@@ -1057,7 +1071,7 @@ name = "psycopg"
 version = "3.3.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "tzdata", marker = "python_version < '0'" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/db/2f/cb91e5502ec9de1de6f1b76cfbf69531932725361168bb06963620c77e2e/psycopg-3.3.4.tar.gz", hash = "sha256:e21207764952cff81b6b8bdacad9a3939f2793367fdac2987b3aac36a651b5bc", size = 165799, upload-time = "2026-05-01T23:31:55.179Z" }
 wheels = [
@@ -1513,6 +1527,25 @@ dependencies = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.139.0" },
     { name = "tori-py-cqrs-core", editable = "packages/tori-py-cqrs-core" },
+]
+
+[[package]]
+name = "tori-py-cron"
+version = "0.1.0"
+source = { editable = "packages/tori-py-cron" }
+dependencies = [
+    { name = "croniter" },
+    { name = "msgspec" },
+    { name = "tori-py-framework" },
+    { name = "tori-py-persistent-streams" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "croniter", specifier = ">=6.2,<8" },
+    { name = "msgspec", specifier = ">=0.19.0" },
+    { name = "tori-py-framework", editable = "packages/tori-py" },
+    { name = "tori-py-persistent-streams", editable = "packages/tori-py-persistent-streams" },
 ]
 
 [[package]]

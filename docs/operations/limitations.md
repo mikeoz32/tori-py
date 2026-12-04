@@ -137,7 +137,7 @@ remove their own documented limitations.
 | Persistence and ORM | No database, repository generator, transaction policy, or migration runner. |
 | Brokers and distributed messaging | No built-in broker, RPC transport, outbox/inbox, or exactly-once guarantee. |
 | CQRS and event sourcing | Not a core dependency; use independently versioned packages when their contracts fit. |
-| Jobs and scheduling | No job queue, scheduler, retry engine, or distributed lock. |
+| Jobs and scheduling | Core has no generic queue, retry engine, or distributed lock. The optional [`tori-py-cron`](../packages.md) package schedules code-defined provider methods through Persistent Streams; it does not coordinate replicas or retry ordinary task failures. |
 | OpenAPI and UI | Not built into core; the optional package is separate and does not enforce runtime security. |
 | Interactive server-rendered pages | Not built into core; the optional [LiveView](../techniques/liveview/index.md) and [LiveView UI](../techniques/liveview-ui/index.md) packages require the Starlette adapter and do not implement uploads or sticky child LiveViews. |
 | FastAPI | No FastAPI driver or runtime dependency. |
