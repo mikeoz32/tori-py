@@ -494,17 +494,56 @@ async def test_scheduler_skips_active_task_without_appending_request() -> None:
     await runtime.on_application_bootstrap()
 
     await asyncio.wait_for(skipped.wait(), timeout=1.0)
-    await runtime.on_application_quiesce(_Shutdown())
+    quiescing = asyncio.create_task(runtime.on_application_quiesce(_Shutdown()))
+    await _wait_until(lambda: not runtime._accepting_requests)
+    assert not quiescing.done()
+    task.release.set()
+    await asyncio.gather(active, quiescing)
 
     assert requests.records == []
     assert task.calls == 1
     assert [event.state for event, _ in events.records] == [
         TaskRunState.STARTED,
         TaskRunState.SKIPPED,
+        TaskRunState.SUCCEEDED,
     ]
+
+
+@pytest.mark.asyncio
+async def test_quiesce_drains_admitted_execution_through_terminal_publication() -> None:
+    task = _BlockingTask(target_active=1)
+    runtime, _, _, events, plan = _runtime_for(task)
+    await runtime.on_module_init()
+    active = asyncio.create_task(
+        runtime.execute_request(_request(plan, overlap=OverlapPolicy.ALLOW))
+    )
+    await asyncio.wait_for(task.entered_target.wait(), timeout=1.0)
+
+    quiescing = asyncio.create_task(runtime.on_application_quiesce(_Shutdown()))
+    await _wait_until(lambda: not runtime._accepting_requests)
+    quiesce_waited_for_execution = not quiescing.done()
     task.release.set()
-    await active
-    assert events.records[-1][0].state is TaskRunState.SUCCEEDED
+    await asyncio.gather(active, quiescing)
+
+    assert quiesce_waited_for_execution
+    assert [event.state for event, _ in events.records] == [
+        TaskRunState.STARTED,
+        TaskRunState.SUCCEEDED,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_quiescing_runtime_rejects_new_requests_before_invoking_tasks() -> None:
+    task = _CountingTask()
+    runtime, _, _, events, plan = _runtime_for(task)
+    await runtime.on_module_init()
+    await runtime.on_application_quiesce(_Shutdown())
+
+    with pytest.raises(CronExecutionError, match="quiescing"):
+        await runtime.execute_request(_request(plan))
+
+    assert task.calls == 0
+    assert events.records == []
 
 
 @pytest.mark.asyncio

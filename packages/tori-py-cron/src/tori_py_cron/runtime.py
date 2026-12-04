@@ -64,6 +64,10 @@ class CronRuntime:
         self._active_counts: dict[str, int] = defaultdict(int)
         self._pending_skip_runs: dict[str, UUID] = {}
         self._active_lock = asyncio.Lock()
+        self._accepting_requests = True
+        self._in_flight_requests = 0
+        self._requests_drained = asyncio.Event()
+        self._requests_drained.set()
         self._states: tuple[_ScheduledState, ...] = ()
         self._plans: tuple[ScheduledMethodPlan, ...] = ()
         self._scheduler_task: asyncio.Task[None] | None = None
@@ -97,20 +101,46 @@ class CronRuntime:
             )
 
     async def on_application_quiesce(self, context: ShutdownContext) -> None:
+        async with self._active_lock:
+            self._accepting_requests = False
         task = self._scheduler_task
-        if task is None:
-            return
-        task.cancel()
-        try:
-            await asyncio.wait_for(task, timeout=context.remaining())
-        except asyncio.CancelledError:
-            pass
-        except TimeoutError as error:
-            raise CronExecutionError(
-                "scheduler loop did not stop before the application deadline"
-            ) from error
+        if task is not None:
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=context.remaining())
+            except asyncio.CancelledError:
+                pass
+            except TimeoutError as error:
+                raise CronExecutionError(
+                    "scheduler loop did not stop before the application deadline"
+                ) from error
+        if not self._requests_drained.is_set():
+            try:
+                await asyncio.wait_for(
+                    self._requests_drained.wait(), timeout=context.remaining()
+                )
+            except TimeoutError as error:
+                raise CronExecutionError(
+                    "scheduled executions did not drain before the application deadline"
+                ) from error
 
     async def execute_request(self, request: TaskRunRequested) -> None:
+        async with self._active_lock:
+            if not self._accepting_requests:
+                raise CronExecutionError(
+                    "cannot execute a scheduled run while cron is quiescing"
+                )
+            self._in_flight_requests += 1
+            self._requests_drained.clear()
+        try:
+            await self._execute_admitted_request(request)
+        finally:
+            async with self._active_lock:
+                self._in_flight_requests -= 1
+                if self._in_flight_requests == 0:
+                    self._requests_drained.set()
+
+    async def _execute_admitted_request(self, request: TaskRunRequested) -> None:
         plan = next(
             (
                 candidate
