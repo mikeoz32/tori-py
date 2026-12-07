@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import httpx
 import pytest
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message
 from tori_py import (
     ArgumentMetadata,
@@ -24,6 +25,7 @@ from tori_py import (
     use_guards,
     use_pipes,
 )
+from tori_py.http import HttpException
 from tori_py.starlette import StarletteAdapter
 from tori_py_liveview import (
     LiveComponent,
@@ -645,6 +647,7 @@ async def test_live_patch_event_runs_handle_params_and_replies_diff() -> None:
 
 class LiveViewEventGuard:
     calls: list[tuple[str, str | None, str | None, str | None]] = []
+    routes: list[tuple[str | None, str | None]] = []
 
     async def can_activate(self, context: ExecutionContext) -> bool:
         if context.execution_kind != "liveview":
@@ -659,6 +662,8 @@ class LiveViewEventGuard:
         if context.route == "/pipeline-params":
             assert context.action == "show"
         event = context.event
+        if event == "check-action":
+            type(self).routes.append((context.route, context.action))
         self.calls.append(
             (
                 context.execution_kind,
@@ -668,6 +673,59 @@ class LiveViewEventGuard:
             )
         )
         return event != "deny"
+
+
+class ExplicitForbiddenGuard:
+    async def can_activate(self, context: ExecutionContext) -> bool:
+        if isinstance(context, LiveViewCallContext):
+            if context.event == "explicit-forbid":
+                raise HttpException(403, "Forbidden.")
+            if context.call_kind == "handle_params" and context.params is not None:
+                deny = context.params.get("deny")
+                if (
+                    context.call_origin == "http_mount"
+                    and deny == "http-explicit-forbid"
+                ) or (context.call_origin == "join" and deny == "join-explicit-forbid"):
+                    raise HttpException(403, "Forbidden.")
+        return True
+
+
+class SwallowingFilter:
+    calls = 0
+
+    async def catch(
+        self, error: Exception, context: ExecutionContext
+    ) -> PipelineResult:
+        del error, context
+        type(self).calls += 1
+        return PipelineResult.from_value(None)
+
+
+@live_view("/pipeline-explicit-403")
+@use_guards(ExplicitForbiddenGuard)
+class ExplicitForbiddenLive(LiveView):
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def handle_event(self, event: str, value: object) -> None:
+        del value
+        if event == "increment":
+            self.count += 1
+        else:
+            raise UnknownEventError(event)
+
+    def render(self) -> str:
+        return f"<output>{self.count}</output>"
+
+
+@live_view("/pipeline-client-disconnect")
+class ClientDisconnectLive(LiveView):
+    async def handle_params(self, params: dict[str, str], uri: str) -> None:
+        del params, uri
+        raise ClientDisconnect
+
+    def render(self) -> str:
+        return "<output>rendered</output>"
 
 
 @live_view("/pipeline-events")
@@ -823,6 +881,32 @@ class ChainedPipelineLive(LiveView):
         return f"<output>{self.step}:{self.count}</output>"
 
 
+@live_view("/pipeline-transaction/new", action="new")
+@live_view("/pipeline-transaction", action="show")
+class TransactionalPatchLive(LiveView):
+    def __init__(self) -> None:
+        self.action_seen = "unset"
+
+    async def handle_params(self, params: dict[str, str], uri: str) -> None:
+        del uri
+        if params.get("step") == "first":
+            self.push_patch("/pipeline-transaction?step=denied&deny=server_patch")
+
+    async def handle_event(self, event: str, value: object) -> None:
+        del value
+        if event == "denied-chain":
+            self.push_patch(
+                "/pipeline-transaction/new?step=first&mode=denied-event-chain"
+            )
+        elif event == "check-action":
+            self.action_seen = cast(str, self.live_action)
+        else:
+            raise UnknownEventError(event)
+
+    def render(self) -> str:
+        return f"<output>{self.action_seen}</output>"
+
+
 async def _pipeline_application(
     *,
     middleware: tuple[str, ...] = (),
@@ -838,6 +922,9 @@ async def _pipeline_application(
             PipelineEventsLive,
             PipelineParamsLive,
             ChainedPipelineLive,
+            TransactionalPatchLive,
+            ExplicitForbiddenLive,
+            ClientDisconnectLive,
             PipelinePipesLive,
             PipelineComponentLive,
         ],
@@ -906,6 +993,159 @@ async def test_global_guard_runs_per_live_event_and_denial_keeps_socket_alive() 
             ("liveview", "websocket", "deny", "2"),
             ("liveview", "websocket", "increment", "3"),
         ]
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_explicit_http_403_denies_connected_event_without_closing_socket() -> (
+    None
+):
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-explicit-403")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-explicit-403"),
+            _receive_text(
+                [
+                    "1",
+                    "2",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "explicit-forbid", "value": None},
+                ]
+            ),
+            _receive_text(
+                [
+                    "1",
+                    "3",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "increment", "value": None},
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        replies = _replies(sent)
+        denied = cast(dict[str, object], replies[1][4])
+        assert denied == {"status": "error", "response": {"reason": "forbidden"}}
+        assert cast(dict[str, object], replies[2][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>1</output>"]}},
+        }
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_explicit_http_403_keeps_http_and_join_behavior() -> None:
+    application, _ = await _pipeline_application()
+    try:
+        http_denial = await _request(
+            application,
+            "/pipeline-explicit-403?deny=http-explicit-forbid",
+        )
+        assert http_denial.status_code == 403
+
+        page = await _request(
+            application,
+            "/pipeline-explicit-403?deny=join-explicit-forbid",
+        )
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(
+                token,
+                "http://testserver/pipeline-explicit-403?deny=join-explicit-forbid",
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        reply = cast(dict[str, object], _replies(sent)[0][4])
+        assert reply["status"] == "error"
+        response = cast(dict[str, object], reply["response"])
+        assert response["reason"] == "reload"
+        assert response["status"] == 403
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_client_disconnect_bypasses_liveview_exception_filters() -> None:
+    SwallowingFilter.calls = 0
+    application, _ = await _pipeline_application(filters=(SwallowingFilter(),))
+    try:
+        with pytest.raises(ClientDisconnect):
+            await _request(application, "/pipeline-client-disconnect")
+        assert SwallowingFilter.calls == 0
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_denied_event_patch_chain_restores_route_action_and_uri() -> None:
+    LiveViewEventGuard.routes.clear()
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-transaction?origin=old")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(
+                token,
+                "http://testserver/pipeline-transaction?origin=old",
+            ),
+            _receive_text(
+                [
+                    "1",
+                    "2",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "denied-chain", "value": None},
+                ]
+            ),
+            _receive_text(
+                [
+                    "1",
+                    "3",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "check-action", "value": None},
+                ]
+            ),
+            _live_patch(
+                "http://testserver/pipeline-transaction/new?deny=live_patch",
+                ref="4",
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        messages = [
+            cast(list[object], json.loads(cast(str, message["text"])))
+            for message in sent
+            if message["type"] == "websocket.send"
+        ]
+        assert cast(dict[str, object], messages[1][4]) == {
+            "status": "error",
+            "response": {"reason": "forbidden"},
+        }
+        assert cast(dict[str, object], messages[2][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>show</output>"]}},
+        }
+        assert LiveViewEventGuard.routes == [("/pipeline-transaction", "show")]
+        assert messages[3][3] == "live_patch"
+        assert messages[3][4] == {
+            "kind": "replace",
+            "to": "http://testserver/pipeline-transaction?origin=old",
+        }
+        assert messages[4][3] == "phx_reply"
     finally:
         await application.shutdown()
 

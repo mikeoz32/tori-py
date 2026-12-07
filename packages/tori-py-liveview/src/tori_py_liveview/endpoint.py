@@ -16,7 +16,7 @@ from typing import Annotated, Literal, cast, get_type_hints
 from urllib.parse import parse_qsl, urlsplit
 
 from starlette.datastructures import QueryParams
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.websockets import WebSocket, WebSocketDisconnect
 from tori_py import (
     Context,
@@ -271,6 +271,7 @@ async def _invoke_liveview_pipeline(
                     asyncio.CancelledError,
                     _CloseConnection,
                     _ClientDisconnected,
+                    ClientDisconnect,
                     WebSocketDisconnect,
                 ),
             ),
@@ -279,6 +280,13 @@ async def _invoke_liveview_pipeline(
             resolve_provider_ref=resolve_provider_ref,
         )
         if result is None:
+            if (
+                isinstance(error, HttpException)
+                and error.status_code == 403
+                and context.transport == "websocket"
+                and context.call_origin not in {"join", "join_patch"}
+            ):
+                raise _LiveViewCallDenied("LiveView callback was denied") from error
             raise
     if result.is_response:
         raise LiveViewError("LiveView callback pipeline returned a transport response")
@@ -1348,18 +1356,28 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                     view.route = matched_route
                     view.current_uri = uri
 
-                return await _drain_navigation(
-                    view.page,
-                    registry.compiled,
-                    view.name,
-                    session,
-                    host=origin_host,
-                    scheme=origin_scheme,
-                    redirect_hosts=options.redirect_hosts,
-                    run_handle_params=run_handle_params,
-                    call_origin=call_origin,
-                    retain_last_patch_on_denial=retain_last_patch_on_denial,
-                )
+                previous_route = view.route
+                previous_action = view.page._liveview_action
+                previous_uri = view.current_uri
+                try:
+                    return await _drain_navigation(
+                        view.page,
+                        registry.compiled,
+                        view.name,
+                        session,
+                        host=origin_host,
+                        scheme=origin_scheme,
+                        redirect_hosts=options.redirect_hosts,
+                        run_handle_params=run_handle_params,
+                        call_origin=call_origin,
+                        retain_last_patch_on_denial=retain_last_patch_on_denial,
+                    )
+                except _LiveViewCallDenied:
+                    if not retain_last_patch_on_denial:
+                        view.route = previous_route
+                        view.page._liveview_action = previous_action
+                        view.current_uri = previous_uri
+                    raise
 
             async def deliver(
                 view: _View,
