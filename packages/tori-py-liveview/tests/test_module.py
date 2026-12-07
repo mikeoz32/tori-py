@@ -4096,6 +4096,10 @@ async def test_a_child_task_ends_only_when_the_gateway_closes_it() -> None:
             return TaskPage()
 
     class TaskScope:
+        async def resolve_ref(self, ref: object) -> object:
+            del ref
+            raise AssertionError("the child task test does not resolve providers")
+
         async def __aenter__(self) -> Resolver:
             return Resolver()
 

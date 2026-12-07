@@ -33,6 +33,14 @@ class QualifiedScopedResolver(ScopedResolver, Protocol):
 
 
 @runtime_checkable
+class QualifiedWorkScope(AbstractAsyncContextManager[ScopedResolver], Protocol):
+    """One work scope that can resolve compiler-qualified providers."""
+
+    async def resolve_ref(self, ref: ProviderRef) -> object:
+        """Resolve an exact provider reference in this scope lease."""
+
+
+@runtime_checkable
 class GraphValidator(Protocol):
     """Validate a complete graph before singleton or resource startup."""
 
@@ -52,7 +60,7 @@ class WorkScopeFactory(Protocol):
     def module_id(self) -> ModuleId:
         """Return the module identity used for provider visibility."""
 
-    def open(self) -> AbstractAsyncContextManager[ScopedResolver]:
+    def open(self) -> QualifiedWorkScope:
         """Return a fresh work scope for one asynchronous invocation."""
 
     async def run[T](
@@ -327,6 +335,8 @@ __all__ = [
     "ModulesContainer",
     "Pipe",
     "PipelineResult",
+    "QualifiedScopedResolver",
+    "QualifiedWorkScope",
     "RouteParameterResolver",
     "ScopedResolver",
     "SettingsDecoder",

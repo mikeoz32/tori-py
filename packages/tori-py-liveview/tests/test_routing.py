@@ -3,23 +3,41 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 from urllib.parse import quote
 
 import httpx
 import pytest
 from starlette.types import ASGIApp, Message
-from tori_py import NestApplication, module
+from tori_py import (
+    ArgumentMetadata,
+    ClassProvider,
+    ExceptionFilter,
+    ExecutionContext,
+    Interceptor,
+    NestApplication,
+    PipelineOptions,
+    PipelineResult,
+    ValueProvider,
+    module,
+    use_guards,
+    use_pipes,
+)
 from tori_py.starlette import StarletteAdapter
 from tori_py_liveview import (
+    LiveComponent,
     LiveSession,
     LiveView,
+    LiveViewCallContext,
     LiveViewConfigurationError,
     LiveViewError,
     LiveViewModule,
     LiveViewOptions,
     MountContext,
+    Rendered,
     UnknownEventError,
+    fragment,
     live_view,
 )
 from tori_py_liveview.routing import (
@@ -30,6 +48,17 @@ from tori_py_liveview.routing import (
     same_origin,
 )
 from tori_py_liveview.tokens import MountTokenCodec
+
+
+class LiveViewComponentGuard:
+    components: list[type[object] | None] = []
+
+    async def can_activate(self, context: ExecutionContext) -> bool:
+        assert isinstance(context, LiveViewCallContext)
+        assert context.call_kind == "handle_event"
+        assert await context.resolver.resolve("liveview-marker") == "visible"
+        type(self).components.append(context.component_type)
+        return True
 
 
 @live_view("/articles/{article_id}/edit", action="edit")
@@ -610,6 +639,575 @@ async def test_live_patch_event_runs_handle_params_and_replies_diff() -> None:
             "diff": {"s": ["<output>2</output>"]}
         }
         assert PagesLive.params_calls[-1] == {"page": "2"}
+    finally:
+        await application.shutdown()
+
+
+class LiveViewEventGuard:
+    calls: list[tuple[str, str | None, str | None, str | None]] = []
+
+    async def can_activate(self, context: ExecutionContext) -> bool:
+        if context.execution_kind != "liveview":
+            return True
+        assert isinstance(context, LiveViewCallContext)
+        assert await context.resolver.resolve("liveview-marker") == "visible"
+        if context.call_kind == "handle_params":
+            return (
+                context.params is None
+                or context.params.get("deny") != context.call_origin
+            )
+        if context.route == "/pipeline-params":
+            assert context.action == "show"
+        event = context.event
+        self.calls.append(
+            (
+                context.execution_kind,
+                context.transport,
+                event if isinstance(event, str) else None,
+                context.request_id,
+            )
+        )
+        return event != "deny"
+
+
+@live_view("/pipeline-events")
+class PipelineEventsLive(LiveView):
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def handle_event(self, event: str, value: object) -> None:
+        del value
+        if event == "explode":
+            raise RuntimeError("event failed")
+        self.count += 1 if event == "increment" else 100
+
+    def render(self) -> str:
+        return f"<output>{self.count}</output>"
+
+
+class LiveViewEventPipe:
+    async def transform(self, value: object, metadata: ArgumentMetadata) -> object:
+        if metadata.parameter_name == "value" and isinstance(value, str):
+            return f"{value}-piped"
+        if metadata.parameter_name == "params":
+            params = cast(dict[str, str], value)
+            return {**params, "piped": "yes"}
+        return value
+
+
+class LiveViewPageGuard:
+    calls: list[tuple[str, str, str]] = []
+
+    async def can_activate(self, context: ExecutionContext) -> bool:
+        assert isinstance(context, LiveViewCallContext)
+        assert await context.resolver.resolve("liveview-marker") == "visible"
+        type(self).calls.append(
+            (context.call_kind, context.call_origin, context.transport)
+        )
+        return True
+
+
+class LiveViewImportedPageGuard(LiveViewPageGuard):
+    imported_calls: list[str] = []
+
+    async def can_activate(self, context: ExecutionContext) -> bool:
+        assert isinstance(context, LiveViewCallContext)
+        type(self).imported_calls.append(context.call_origin)
+        return await super().can_activate(context)
+
+
+@module(
+    providers=[
+        ValueProvider("liveview-marker", "visible"),
+        ClassProvider(LiveViewComponentGuard),
+        ClassProvider(LiveViewPageGuard, LiveViewImportedPageGuard),
+    ],
+    exports=["liveview-marker", LiveViewComponentGuard, LiveViewPageGuard],
+)
+class LiveViewMarkerModule:
+    pass
+
+
+@live_view("/pipeline-pipes")
+@use_guards(LiveViewPageGuard)
+class PipelinePipesLive(LiveView):
+    def __init__(self) -> None:
+        self.value = "none"
+        self.param = "none"
+
+    @use_pipes(LiveViewEventPipe)
+    async def handle_event(self, event: str, value: object) -> None:
+        if event != "set":
+            raise UnknownEventError(event)
+        self.value = str(value)
+
+    @use_pipes(LiveViewEventPipe)
+    async def handle_params(self, params: dict[str, str], uri: str) -> None:
+        del uri
+        self.param = params.get("piped", "none")
+
+    def render(self) -> str:
+        return f"<output>{self.param}:{self.value}</output>"
+
+
+class ScopedPipelineComponent(LiveComponent):
+    def __init__(self) -> None:
+        self.count = 0
+
+    @use_guards(LiveViewComponentGuard)
+    async def handle_event(self, event: str, value: object) -> None:
+        del value
+        if event != "increment":
+            raise UnknownEventError(event)
+        self.count += 1
+
+    def render(self) -> str:
+        return f'<button phx-target="{self.myself}">{self.count}</button>'
+
+
+@live_view("/pipeline-component")
+class PipelineComponentLive(LiveView):
+    def render(self) -> Rendered:
+        return fragment((self.live_component(ScopedPipelineComponent, "counter"),))
+
+
+@live_view("/pipeline-params/new", action="new")
+@live_view("/pipeline-params", action="show")
+class PipelineParamsLive(LiveView):
+    def __init__(self) -> None:
+        self.params_value = "allowed"
+        self.count = 0
+
+    async def handle_params(self, params: dict[str, str], uri: str) -> None:
+        del uri
+        self.params_value = params.get("deny", "allowed")
+
+    async def handle_event(self, event: str, value: object) -> None:
+        del value
+        if event == "server-patch":
+            self.push_patch("/pipeline-params/new?deny=server_patch")
+        elif event == "increment":
+            assert self.live_action == "show"
+            self.count += 1
+        else:
+            raise UnknownEventError(event)
+
+    def render(self) -> str:
+        return f"<output>{self.params_value}:{self.count}</output>"
+
+
+async def _pipeline_application(
+    *,
+    middleware: tuple[str, ...] = (),
+    providers: tuple[ClassProvider, ...] = (),
+    interceptors: tuple[Interceptor, ...] = (),
+    filters: tuple[ExceptionFilter, ...] = (),
+) -> tuple[NestApplication, LiveViewEventGuard]:
+    guard = LiveViewEventGuard()
+    guard.calls.clear()
+    liveview_module = LiveViewModule.for_root(
+        LiveViewOptions(secret="s" * 32),
+        pages=[
+            PipelineEventsLive,
+            PipelineParamsLive,
+            PipelinePipesLive,
+            PipelineComponentLive,
+        ],
+        imports=[LiveViewMarkerModule],
+    )
+
+    @module(imports=[liveview_module], providers=providers)
+    class Root:
+        pass
+
+    application = await NestApplication.create(
+        Root,
+        adapter=StarletteAdapter(),
+        pipeline=PipelineOptions(
+            middleware=middleware,
+            guards=(guard,),
+            interceptors=interceptors,
+            filters=filters,
+        ),
+    )
+    await application.start()
+    return application, guard
+
+
+@pytest.mark.asyncio
+async def test_global_guard_runs_per_live_event_and_denial_keeps_socket_alive() -> None:
+    application, guard = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-events")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-events"),
+            _receive_text(
+                [
+                    "1",
+                    "2",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "deny", "value": None},
+                ]
+            ),
+            _receive_text(
+                [
+                    "1",
+                    "3",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "increment", "value": None},
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        replies = _replies(sent)
+        assert cast(dict[str, object], replies[1][4]) == {
+            "status": "error",
+            "response": {"reason": "forbidden"},
+        }
+        assert cast(dict[str, object], replies[2][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>1</output>"]}},
+        }
+        assert guard.calls == [
+            ("liveview", "websocket", "deny", "2"),
+            ("liveview", "websocket", "increment", "3"),
+        ]
+    finally:
+        await application.shutdown()
+
+
+class LiveViewTraceMiddleware:
+    trace: list[str] = []
+
+    async def handle(
+        self,
+        context: ExecutionContext,
+        next: Callable[[], Awaitable[PipelineResult]],
+    ) -> PipelineResult:
+        record = (
+            isinstance(context, LiveViewCallContext)
+            and context.call_kind == "handle_event"
+        )
+        if record:
+            type(self).trace.append("middleware:before")
+        result = await next()
+        if record:
+            type(self).trace.append("middleware:after")
+        return result
+
+
+class LiveViewTraceInterceptor:
+    def __init__(self, trace: list[str]) -> None:
+        self.trace = trace
+
+    async def intercept(
+        self,
+        context: ExecutionContext,
+        next: Callable[[], Awaitable[PipelineResult]],
+    ) -> PipelineResult:
+        record = (
+            isinstance(context, LiveViewCallContext)
+            and context.call_kind == "handle_event"
+        )
+        if record:
+            self.trace.append("interceptor:before")
+        result = await next()
+        if record:
+            self.trace.append("interceptor:after")
+        return result
+
+
+class LiveViewEventFilter:
+    async def catch(
+        self, error: Exception, context: ExecutionContext
+    ) -> PipelineResult:
+        if (
+            isinstance(context, LiveViewCallContext)
+            and context.call_kind == "handle_event"
+            and context.event == "explode"
+        ):
+            return PipelineResult.from_value({"filtered": True})
+        raise error
+
+
+@pytest.mark.asyncio
+async def test_global_middleware_and_interceptor_wrap_live_event_in_tori_order() -> (
+    None
+):
+    trace: list[str] = []
+    LiveViewTraceMiddleware.trace = trace
+    application, _ = await _pipeline_application(
+        middleware=("liveview-trace",),
+        providers=(ClassProvider("liveview-trace", LiveViewTraceMiddleware),),
+        interceptors=(LiveViewTraceInterceptor(trace),),
+    )
+    try:
+        page = await _request(application, "/pipeline-events")
+        token = _token(page.text)
+        await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-events"),
+            _receive_text(
+                [
+                    "1",
+                    "2",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "increment", "value": None},
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+        assert trace == [
+            "middleware:before",
+            "interceptor:before",
+            "interceptor:after",
+            "middleware:after",
+        ]
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_page_method_pipes_transform_params_and_event_values() -> None:
+    LiveViewPageGuard.calls.clear()
+    LiveViewImportedPageGuard.imported_calls.clear()
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-pipes?x=1")
+        assert "<output>yes:none</output>" in page.text
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-pipes?x=1"),
+            _receive_text(
+                [
+                    "1",
+                    "2",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "set", "value": "before"},
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        event_reply = _replies(sent)[1]
+        diff = cast(
+            dict[str, object], cast(dict[str, object], event_reply[4])["response"]
+        )["diff"]
+        assert cast(dict[str, object], diff)["s"] == [
+            "<output>yes:before-piped</output>"
+        ]
+        assert LiveViewPageGuard.calls == [
+            ("handle_params", "http_mount", "http"),
+            ("handle_params", "join", "websocket"),
+            ("handle_event", "event", "websocket"),
+        ]
+        assert LiveViewImportedPageGuard.imported_calls == [
+            "http_mount",
+            "join",
+            "event",
+        ]
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_component_pipeline_resolves_provider_in_page_module_scope() -> None:
+    LiveViewComponentGuard.components.clear()
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-component")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-component"),
+            _receive_text(
+                [
+                    "1",
+                    "2",
+                    "lv:tori-live-root",
+                    "event",
+                    {
+                        "type": "click",
+                        "event": "increment",
+                        "value": None,
+                        "cid": 1,
+                    },
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        component_reply = cast(dict[str, object], _replies(sent)[1][4])
+        assert component_reply["status"] == "ok"
+        assert LiveViewComponentGuard.components == [ScopedPipelineComponent]
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_global_exception_filter_handles_live_event_failure() -> None:
+    application, _ = await _pipeline_application(filters=(LiveViewEventFilter(),))
+    try:
+        page = await _request(application, "/pipeline-events")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-events"),
+            _receive_text(
+                [
+                    "1",
+                    "2",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "explode", "value": None},
+                ]
+            ),
+            _receive_text(
+                [
+                    "1",
+                    "3",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "increment", "value": None},
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        replies = _replies(sent)
+        first = cast(
+            dict[str, object], cast(dict[str, object], replies[1][4])["response"]
+        )
+        second = cast(
+            dict[str, object], cast(dict[str, object], replies[2][4])["response"]
+        )
+        assert cast(dict[str, object], first["diff"])["r"] == {"filtered": True}
+        assert second["diff"] == {"s": ["<output>1</output>"]}
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_handle_params_guard_denies_http_render_with_forbidden_status() -> None:
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-params?deny=http_mount")
+        assert page.status_code == 403
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_handle_params_guard_denies_connected_join_with_reload_status() -> None:
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-params?deny=join")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-params?deny=join"),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        reply = _replies(sent)[0]
+        payload = cast(dict[str, object], reply[4])
+        assert payload["status"] == "error"
+        assert cast(dict[str, object], payload["response"])["reason"] == "reload"
+        assert cast(dict[str, object], payload["response"])["status"] == 403
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_patch_guard_rejects_patch_and_keeps_socket_alive() -> None:
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-params")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-params"),
+            _live_patch("http://testserver/pipeline-params/new?deny=live_patch"),
+            _receive_text(
+                [
+                    "1",
+                    "3",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "increment", "value": None},
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        replies = _replies(sent)
+        assert cast(dict[str, object], replies[1][4]) == {
+            "status": "error",
+            "response": {"reason": "forbidden"},
+        }
+        assert cast(dict[str, object], replies[2][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>allowed:1</output>"]}},
+        }
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_server_patch_guard_rejects_patch_without_closing_socket() -> None:
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-params")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-params"),
+            _receive_text(
+                [
+                    "1",
+                    "2",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "server-patch", "value": None},
+                ]
+            ),
+            _receive_text(
+                [
+                    "1",
+                    "3",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "increment", "value": None},
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        replies = _replies(sent)
+        assert cast(dict[str, object], replies[1][4]) == {
+            "status": "error",
+            "response": {"reason": "forbidden"},
+        }
+        assert cast(dict[str, object], replies[2][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>allowed:1</output>"]}},
+        }
     finally:
         await application.shutdown()
 

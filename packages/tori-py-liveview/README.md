@@ -106,6 +106,50 @@ the request host and `redirect_hosts`. Put authorization in `on_mount`,
 passes the HTTP pipeline again. The LiveView integration requires the
 Starlette adapter.
 
+## Tori callback pipelines
+
+LiveView callbacks use Tori's configured `PipelineOptions` and the same
+middleware, guard, pipe, interceptor, and filter runner as HTTP and WebSocket
+handlers. Each `handle_event` and `handle_params` call gets its own
+`LiveViewCallContext` from `tori_py_liveview`; it implements Tori's
+`ExecutionContext` protocol and exposes `execution_kind == "liveview"`,
+`transport`, `call_kind`, `call_origin`, `action`, and typed event, component,
+params, and URI fields. Its `metadata` is an immutable mapping that retains the
+underlying request or socket details and connection id. For a WebSocket event,
+`request_id` is that Phoenix message's ref when present.
+
+Application-wide bindings run for every LiveView callback. Page and callback
+decorators use Tori's existing `use_guards`, `use_pipes`, `use_interceptors`,
+`use_filters`, and middleware APIs. A component event uses bindings from its
+page, its component class, and its `handle_event` method, with global bindings
+around them. Page classes and page `handle_event`/`handle_params` methods get
+the same enhancer-class provider fallback as Tori controllers. Component
+classes are not enumerated for fallback discovery, so register a component's
+enhancer class as a provider visible from the LiveView module (or import a
+module that exports it).
+
+Guard denial rejects only the current browser event with a `forbidden` event
+reply; the socket remains usable, and that callback's queued effects are
+discarded. A denied `handle_params` returns HTTP 403 during the initial render,
+uses Phoenix's `reload` join error for a connected join, and rejects a client
+`live_patch` with a `forbidden` reply while keeping the socket open. A denied
+server-initiated patch emits no patch or diff and keeps the socket open; if it
+was queued during an event, that event receives the `forbidden` reply. Route
+and action state are restored when a patch is denied.
+
+```python
+from tori_py import ExecutionContext, use_guards
+from tori_py_liveview import LiveViewCallContext
+
+
+class EventAccessGuard:
+    async def can_activate(self, context: ExecutionContext) -> bool:
+        if isinstance(context, LiveViewCallContext):
+            if context.call_kind == "handle_event":
+                return context.event != "admin-action"
+        return True
+```
+
 Ordinary Template interpolations and values passed to `rendered()` are HTML
 escaped. Template statics, explicit `rendered()` statics, direct `str` render
 returns, and values wrapped by `raw()` are trusted application HTML. Override

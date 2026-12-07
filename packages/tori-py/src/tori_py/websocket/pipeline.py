@@ -5,19 +5,14 @@ from __future__ import annotations
 import inspect
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Protocol, cast
+from typing import Protocol
 
-from tori_py.core.compiler import CompiledGraph, ModuleId, ProviderRef
-from tori_py.core.errors import BootstrapError, PipelineStateError
+from tori_py.core.compiler import CompiledGraph, ModuleId
+from tori_py.core.errors import BootstrapError
 from tori_py.core.options import PipelineOptions
-from tori_py.core.pipeline import PipelineBindings
+from tori_py.core.pipeline import InvocationPipelineRunner, PipelineBindings
 from tori_py.core.protocols import (
     ArgumentMetadata,
-    ExceptionFilter,
-    Guard,
-    Interceptor,
-    Middleware,
-    Pipe,
     PipelineResult,
 )
 from tori_py.core.runtime import RequestScope
@@ -48,10 +43,12 @@ class WebSocketPipelineExecutor:
         self.transport = transport
         self.global_tokens = global_tokens
         self.global_pipeline = self._qualify_global(global_tokens)
+        self.invocation_pipeline = InvocationPipelineRunner(self.global_pipeline)
 
     def configure_global(self, global_tokens: PipelineOptions) -> None:
         self.global_tokens = global_tokens
         self.global_pipeline = self._qualify_global(global_tokens)
+        self.invocation_pipeline.configure_global(self.global_pipeline)
 
     def qualify(self, plans: Sequence[WebSocketPlan]) -> tuple[WebSocketPlan, ...]:
         self.configure_global(self.global_tokens)
@@ -101,81 +98,8 @@ class WebSocketPipelineExecutor:
         *,
         bind_arguments,
     ) -> PipelineResult:
-        middleware = [
-            cast(Middleware, instance)
-            for bindings in (
-                self.global_pipeline.middleware,
-                plan.gateway_pipeline.middleware,
-                plan.handler_pipeline.middleware,
-            )
-            for instance in await self._resolve_pipeline(bindings, scope)
-        ]
-
-        async def terminal() -> PipelineResult:
-            await self._run_guards(plan, context, scope)
-            arguments = await bind_arguments()
-            await self._run_pipes(plan, scope, arguments)
-            return await self._run_interceptors(
-                plan,
-                context,
-                scope,
-                lambda: _handler_result(plan, arguments),
-            )
-
-        async def dispatch(index: int) -> PipelineResult:
-            if index == len(middleware):
-                return await terminal()
-            called = False
-
-            async def next_once() -> PipelineResult:
-                nonlocal called
-                if called:
-                    raise PipelineStateError("pipeline next callback was called twice")
-                called = True
-                return await dispatch(index + 1)
-
-            return _normalize(await middleware[index].handle(context, next_once))
-
-        return await dispatch(0)
-
-    async def _run_guards(
-        self,
-        plan: WebSocketPlan,
-        context: WebSocketContext,
-        scope: RequestScope,
-    ) -> None:
-        guards = [
-            cast(Guard, instance)
-            for bindings in (
-                self.global_pipeline.guards,
-                plan.gateway_pipeline.guards,
-                plan.handler_pipeline.guards,
-            )
-            for instance in await self._resolve_pipeline(bindings, scope)
-        ]
-        for guard in guards:
-            if not await guard.can_activate(context):
-                raise WebSocketForbidden("WebSocket connection was denied")
-
-    async def _run_pipes(
-        self,
-        plan: WebSocketPlan,
-        scope: RequestScope,
-        arguments: dict[str, object],
-    ) -> None:
-        pipes = [
-            cast(Pipe, instance)
-            for bindings in (
-                self.global_pipeline.pipes,
-                plan.gateway_pipeline.pipes,
-                plan.handler_pipeline.pipes,
-            )
-            for instance in await self._resolve_pipeline(bindings, scope)
-        ]
-        for parameter in plan.parameters:
-            if parameter.kind in {"socket", "context", "inject"}:
-                continue
-            metadata = ArgumentMetadata(
+        pipe_arguments = tuple(
+            ArgumentMetadata(
                 parameter_name=parameter.name,
                 binding_kind=parameter.kind,
                 source_name=parameter.source,
@@ -183,43 +107,19 @@ class WebSocketPipelineExecutor:
                 route_id=plan.route_id,
                 module_id=_module_label(plan.module_id),
             )
-            for pipe in pipes:
-                arguments[parameter.name] = await pipe.transform(
-                    arguments[parameter.name], metadata
-                )
-
-    async def _run_interceptors(
-        self,
-        plan: WebSocketPlan,
-        context: WebSocketContext,
-        scope: RequestScope,
-        terminal,
-    ) -> PipelineResult:
-        interceptors = [
-            cast(Interceptor, instance)
-            for bindings in (
-                self.global_pipeline.interceptors,
-                plan.gateway_pipeline.interceptors,
-                plan.handler_pipeline.interceptors,
-            )
-            for instance in await self._resolve_pipeline(bindings, scope)
-        ]
-
-        async def dispatch(index: int) -> PipelineResult:
-            if index == len(interceptors):
-                return await terminal()
-            called = False
-
-            async def next_once() -> PipelineResult:
-                nonlocal called
-                if called:
-                    raise PipelineStateError("pipeline next callback was called twice")
-                called = True
-                return await dispatch(index + 1)
-
-            return _normalize(await interceptors[index].intercept(context, next_once))
-
-        return await dispatch(0)
+            for parameter in plan.parameters
+            if parameter.kind not in {"socket", "context", "inject"}
+        )
+        return await self.invocation_pipeline.run(
+            context,
+            (plan.gateway_pipeline, plan.handler_pipeline),
+            bind_arguments=bind_arguments,
+            pipe_arguments=pipe_arguments,
+            handler=lambda arguments: _handler_result(plan, arguments),
+            normalize_result=_normalize,
+            guard_denied=lambda: WebSocketForbidden("WebSocket connection was denied"),
+            resolve_provider_ref=scope.resolve_ref,
+        )
 
     async def _handle_exception(
         self,
@@ -228,41 +128,20 @@ class WebSocketPipelineExecutor:
         context: WebSocketContext,
         scope: RequestScope,
     ) -> PipelineResult | None:
-        for bindings in (
-            plan.handler_pipeline.filters,
-            plan.gateway_pipeline.filters,
-            self.global_pipeline.filters,
-        ):
-            for binding in bindings:
-                try:
-                    filter_instance = cast(
-                        ExceptionFilter,
-                        await scope.resolve_ref(binding)
-                        if isinstance(binding, ProviderRef)
-                        else binding,
-                    )
-                    result = await filter_instance.catch(error, context)
-                    if not isinstance(result, PipelineResult):
-                        raise TypeError("exception filter must return PipelineResult")
-                    return result
-                except BaseException as filter_error:
-                    if self.transport.is_abort_exception(filter_error):
-                        raise
-                    if not isinstance(filter_error, Exception):
-                        raise
-        return None
+        def normalize_filter_result(value: object) -> PipelineResult | None:
+            if not isinstance(value, PipelineResult):
+                raise TypeError("exception filter must return PipelineResult")
+            return value
 
-    async def _resolve_pipeline(
-        self,
-        bindings: Sequence[object],
-        scope: RequestScope,
-    ) -> list[object]:
-        return [
-            await scope.resolve_ref(binding)
-            if isinstance(binding, ProviderRef)
-            else binding
-            for binding in bindings
-        ]
+        return await self.invocation_pipeline.catch_exception(
+            error,
+            context,
+            (plan.handler_pipeline, plan.gateway_pipeline),
+            is_abort_exception=self.transport.is_abort_exception,
+            normalize_filter_result=normalize_filter_result,
+            on_filter_failure=lambda _stage: None,
+            resolve_provider_ref=scope.resolve_ref,
+        )
 
     def _qualify_global(self, options: PipelineOptions) -> PipelineBindings:
         return self._qualify_bindings(
