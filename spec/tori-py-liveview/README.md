@@ -108,6 +108,20 @@ This directory records the executable contract for `tori-py-liveview`.
     with the main view, close after their own children, never `push_patch`, and
     navigate the page with `push_navigate`. Messages for topics that are not
     joined receive Phoenix's `unmatched topic` error.
+ 23. `handle_event` and `handle_params` run through Tori's shared invocation
+    pipeline with a per-call public `LiveViewCallContext`, retaining the
+    application pipeline stage order and bindings. Application-wide bindings
+    apply to every callback; local bindings use the page, targeted component,
+    and callback method scope. Page and page-method enhancer classes receive
+    class-provider fallback discovery; component enhancer classes require an
+    explicitly visible provider. Event guard denial rejects only that event
+    with `forbidden`, discards its queued effects, and keeps the socket open.
+    A denied `handle_params` returns HTTP 403, a Phoenix `reload` join error,
+    or, for client `live_patch`, a replace patch to the last accepted URI
+    followed by an empty successful channel reply. That response keeps the URL
+    and same socket without triggering the pinned Phoenix client's reload. A
+    denied server patch emits no patch or diff and does not disconnect the
+    socket.
 
 The complete architectural and wire contract is maintained in
 `TORI_PY_LIVEVIEW_ARCHITECTURE.md`.

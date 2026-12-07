@@ -12,11 +12,11 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from functools import partial
 from types import MappingProxyType
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast, get_type_hints
 from urllib.parse import parse_qsl, urlsplit
 
 from starlette.datastructures import QueryParams
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.websockets import WebSocket, WebSocketDisconnect
 from tori_py import (
     Context,
@@ -24,11 +24,25 @@ from tori_py import (
     Socket,
     WebSocketContext,
     WorkScopeFactory,
+    get_pipeline_metadata,
     websocket_gateway,
+)
+from tori_py.core.pipeline import (
+    InvocationPipelineRunner,
+    PipelineBindings,
+    ProviderRefResolver,
+    current_invocation_pipeline_runner,
+)
+from tori_py.core.protocols import (
+    ArgumentMetadata,
+    PipelineResult,
+    QualifiedWorkScope,
 )
 from tori_py.http import HttpContext, HttpException, HttpResponse
 
 from tori_py_liveview._diff import _RenderState
+from tori_py_liveview.component import LiveComponent
+from tori_py_liveview.context import LiveViewCallContext, LiveViewTransport
 from tori_py_liveview.errors import (
     LiveViewConfigurationError,
     LiveViewError,
@@ -112,6 +126,280 @@ class _CloseConnection(Exception):
 
 class _ClientDisconnected(Exception):
     pass
+
+
+class _LiveViewCallDenied(Exception):
+    """One LiveView callback was denied without ending its Channel."""
+
+
+def _pipeline_bindings(target: object) -> PipelineBindings:
+    return PipelineBindings(
+        middleware=get_pipeline_metadata(target, "middleware"),
+        guards=get_pipeline_metadata(target, "guards"),
+        pipes=get_pipeline_metadata(target, "pipes"),
+        interceptors=get_pipeline_metadata(target, "interceptors"),
+        filters=get_pipeline_metadata(target, "filters"),
+    )
+
+
+def _call_context(
+    base: HttpContext | WebSocketContext,
+    resolver: ScopedResolver,
+    page: LiveView,
+    route: LiveRoute,
+    *,
+    transport: LiveViewTransport,
+    call_kind: Literal["handle_event", "handle_params"],
+    call_origin: str,
+    details: Mapping[str, object],
+    request_id: str | None = None,
+    event: str | None = None,
+    event_type: str | None = None,
+    event_value: object = None,
+    target: int | None = None,
+    component_type: type[object] | None = None,
+    component_id: str | None = None,
+    params: Mapping[str, str] | None = None,
+    uri: str | None = None,
+) -> LiveViewCallContext:
+    metadata = {
+        **base.metadata,
+        "transport": transport,
+        "call_kind": call_kind,
+        "call_origin": call_origin,
+        "connection_id": base.request_id,
+        "page": type(page),
+        "route": route.path,
+        "action": route.action,
+        "connected": transport == "websocket",
+        **details,
+    }
+    return LiveViewCallContext(
+        application=base.application_id,
+        module=base.module_id,
+        route=route.path,
+        request=base.request_id if request_id is None else request_id,
+        scoped_resolver=resolver,
+        transport=transport,
+        call_kind=call_kind,
+        call_origin=call_origin,
+        action=route.action,
+        details=metadata,
+        event=event,
+        event_type=event_type,
+        event_value=event_value,
+        target=target,
+        component_type=component_type,
+        component_id=component_id,
+        params=params,
+        uri=uri,
+    )
+
+
+def _argument_metadata(
+    context: LiveViewCallContext,
+    handler: Callable[..., object],
+    parameters: tuple[tuple[str, str], ...],
+) -> tuple[ArgumentMetadata, ...]:
+    annotations = get_type_hints(handler, include_extras=True)
+    route_id = context.route_id or ""
+    module_id = context.module_id or ""
+    return tuple(
+        ArgumentMetadata(
+            parameter_name=name,
+            binding_kind=kind,
+            source_name=None,
+            annotation=annotations.get(name, object),
+            route_id=route_id,
+            module_id=module_id,
+        )
+        for name, kind in parameters
+    )
+
+
+async def _invoke_liveview_pipeline(
+    runner: InvocationPipelineRunner | None,
+    context: LiveViewCallContext,
+    groups: tuple[PipelineBindings, ...],
+    handler: Callable[..., Awaitable[object]],
+    arguments: dict[str, object],
+    pipe_arguments: tuple[ArgumentMetadata, ...],
+    *,
+    resolve_provider_ref: ProviderRefResolver | None = None,
+) -> object:
+    if runner is None:
+        raise LiveViewError("the Tori invocation pipeline runner is unavailable")
+
+    async def bind_arguments() -> dict[str, object]:
+        return dict(arguments)
+
+    async def invoke(values: dict[str, object]) -> PipelineResult:
+        return PipelineResult.from_value(await handler(**values))
+
+    try:
+        result = await runner.run(
+            context,
+            groups,
+            bind_arguments=bind_arguments,
+            pipe_arguments=pipe_arguments,
+            handler=invoke,
+            normalize_result=lambda value: (
+                value
+                if isinstance(value, PipelineResult)
+                else PipelineResult.from_value(value)
+            ),
+            guard_denied=lambda: (
+                HttpException(403, "Forbidden.")
+                if context.transport == "http"
+                or context.call_origin in {"join", "join_patch"}
+                else _LiveViewCallDenied("LiveView callback was denied")
+            ),
+            resolve_provider_ref=resolve_provider_ref,
+        )
+    except Exception as error:
+
+        def normalize_filter_result(value: object) -> PipelineResult | None:
+            return value if isinstance(value, PipelineResult) else None
+
+        result = await runner.catch_exception(
+            error,
+            context,
+            tuple(reversed(groups)),
+            is_abort_exception=lambda failure: isinstance(
+                failure,
+                (
+                    asyncio.CancelledError,
+                    _CloseConnection,
+                    _ClientDisconnected,
+                    ClientDisconnect,
+                    WebSocketDisconnect,
+                ),
+            ),
+            normalize_filter_result=normalize_filter_result,
+            on_filter_failure=lambda _stage: None,
+            resolve_provider_ref=resolve_provider_ref,
+        )
+        if result is None:
+            if (
+                isinstance(error, HttpException)
+                and error.status_code == 403
+                and context.transport == "websocket"
+                and context.call_origin not in {"join", "join_patch"}
+            ):
+                raise _LiveViewCallDenied("LiveView callback was denied") from error
+            raise
+    if result.is_response:
+        raise LiveViewError("LiveView callback pipeline returned a transport response")
+    return result.value
+
+
+async def _invoke_handle_params(
+    runner: InvocationPipelineRunner | None,
+    base: HttpContext | WebSocketContext,
+    resolver: ScopedResolver,
+    page: LiveView,
+    route: LiveRoute,
+    params: Mapping[str, str],
+    uri: str,
+    *,
+    transport: LiveViewTransport,
+    call_origin: str,
+    request_id: str | None = None,
+    resolve_provider_ref: ProviderRefResolver | None = None,
+) -> None:
+    snapshot = dict(params)
+    context = _call_context(
+        base,
+        resolver,
+        page,
+        route,
+        transport=transport,
+        call_kind="handle_params",
+        call_origin=call_origin,
+        details={"params": MappingProxyType(snapshot), "uri": uri},
+        request_id=request_id,
+        params=snapshot,
+        uri=uri,
+    )
+    handler = type(page).handle_params
+    groups = (_pipeline_bindings(type(page)), _pipeline_bindings(handler))
+    await _invoke_liveview_pipeline(
+        runner,
+        context,
+        groups,
+        page.handle_params,
+        {"params": snapshot, "uri": uri},
+        _argument_metadata(
+            context,
+            handler,
+            (("params", "live_params"), ("uri", "uri")),
+        ),
+        resolve_provider_ref=resolve_provider_ref,
+    )
+
+
+async def _invoke_handle_event(
+    runner: InvocationPipelineRunner | None,
+    base: WebSocketContext,
+    resolver: ScopedResolver,
+    page: LiveView,
+    route: LiveRoute,
+    target: int | None,
+    event: str,
+    event_type: str,
+    value: object,
+    *,
+    request_id: str | None,
+    resolve_provider_ref: ProviderRefResolver | None = None,
+) -> object:
+    owner = page._liveview_event_owner(target)
+    if isinstance(owner, LiveComponent):
+        component_type = type(owner)
+        component_id = owner.id
+    else:
+        component_type = component_id = None
+    context = _call_context(
+        base,
+        resolver,
+        page,
+        route,
+        transport="websocket",
+        call_kind="handle_event",
+        call_origin="event",
+        details={
+            "event": event,
+            "event_type": event_type,
+            "value": value,
+            "target": target,
+            "component_type": component_type,
+            "component_id": component_id,
+        },
+        request_id=request_id,
+        event=event,
+        event_type=event_type,
+        event_value=value,
+        target=target,
+        component_type=component_type,
+        component_id=component_id,
+    )
+    handler = type(owner).handle_event
+    groups = [_pipeline_bindings(type(page))]
+    if owner is not page:
+        groups.append(_pipeline_bindings(type(owner)))
+    groups.append(_pipeline_bindings(handler))
+    return await _invoke_liveview_pipeline(
+        runner,
+        context,
+        tuple(groups),
+        lambda event, value: page._handle_liveview_event(target, event, value),
+        {"event": event, "value": value},
+        _argument_metadata(
+            context,
+            handler,
+            (("event", "event"), ("value", "event_value")),
+        ),
+        resolve_provider_ref=resolve_provider_ref,
+    )
 
 
 def _reject_json_constant(value: str) -> None:
@@ -206,10 +494,14 @@ class _View:
     view_id: str
     join: _ChannelMessage
     page: LiveView
+    resolver: ScopedResolver
+    resolve_provider_ref: ProviderRefResolver
+    route: LiveRoute
     render_state: _RenderState
     name: str
     # The mount nonce the tokens of this view's children bind to.
     nonce: str
+    current_uri: str
     parent_id: str | None = None
     # A child view runs on a task of its own; the main view needs none.
     task: _ChildTask | None = None
@@ -263,6 +555,7 @@ async def initial_response(
     *,
     scopes: WorkScopeFactory,
     pages: Mapping[str, type[LiveView]],
+    pipeline: InvocationPipelineRunner | None = None,
 ) -> HttpResponse:
     request = cast(Request, context.request)
     flash_codec = FlashTokenCodec(options.secret)
@@ -270,6 +563,7 @@ async def initial_response(
     flash_cookie = request.cookies.get(_FLASH_COOKIE)
     secure = request.url.scheme == "https"
     identity = f"{page_type.__module__}.{page_type.__qualname__}"
+    live_route = LiveRoute(route.path, route.action, identity, route.session)
     resource = _resource(request)
     reload_status = ReloadTokenCodec(options.secret).verify(
         request.cookies.get(_RELOAD_COOKIE), identity, resource
@@ -311,7 +605,7 @@ async def initial_response(
         if depth > _MAX_CHILD_DEPTH:
             raise LiveViewError("child LiveViews are nested too deeply")
         # Each child gets its own scope, so two children of one type stay apart.
-        child_scope, child_page = await _open_page(
+        child_scope, _child_resolver, child_page = await _open_page(
             scopes, cast(type[LiveView], child.page_type)
         )
         try:
@@ -349,10 +643,39 @@ async def initial_response(
         )
         await _run_on_mount(hooks, page, mount_context)
         await page._mount_liveview(mount_context)
-        await page.handle_params(
+        await _invoke_handle_params(
+            pipeline,
+            context,
+            context.resolver,
+            page,
+            live_route,
             {**dict(QueryParams(resource.partition("?")[2])), **params},
             str(request.url),
+            transport="http",
+            call_origin="http_mount",
+            resolve_provider_ref=context.scope.resolve_ref,
         )
+
+        async def run_handle_params(
+            _page: LiveView,
+            matched_route: LiveRoute,
+            matched_params: dict[str, str],
+            uri: str,
+            origin: str,
+        ) -> None:
+            await _invoke_handle_params(
+                pipeline,
+                context,
+                context.resolver,
+                page,
+                matched_route,
+                matched_params,
+                uri,
+                transport="http",
+                call_origin=origin,
+                resolve_provider_ref=context.scope.resolve_ref,
+            )
+
         drained = await _drain_navigation(
             page,
             compiled,
@@ -361,6 +684,8 @@ async def initial_response(
             host=request.headers.get("host", ""),
             scheme=request.url.scheme,
             redirect_hosts=options.redirect_hosts,
+            run_handle_params=run_handle_params,
+            call_origin="http_patch",
         )
         if drained is not None and drained[0] != "patch":
             redirect_headers = {"location": drained[1]}
@@ -668,7 +993,7 @@ async def _disconnect_page(page: LiveView) -> None:
 async def _open_page(
     scopes: WorkScopeFactory,
     page_type: type[LiveView],
-) -> tuple[AbstractAsyncContextManager[ScopedResolver], LiveView]:
+) -> tuple[QualifiedWorkScope, ScopedResolver, LiveView]:
     scope = scopes.open()
     try:
         resolver = await scope.__aenter__()
@@ -676,7 +1001,7 @@ async def _open_page(
     except BaseException:
         await scope.__aexit__(*sys.exc_info())
         raise
-    return scope, page
+    return scope, resolver, page
 
 
 async def _close_page(
@@ -713,13 +1038,14 @@ class _ChildTask:
     shuts down, it ends at once.
     """
 
-    __slots__ = ("_calls", "_ended", "_page", "_scope", "_task")
+    __slots__ = ("_calls", "_ended", "_page", "_resolver", "_scope", "_task")
 
     def __init__(self) -> None:
         self._calls: asyncio.Queue[_Call | None] = asyncio.Queue()
         self._ended = False
         self._page: LiveView | None = None
-        self._scope: AbstractAsyncContextManager[ScopedResolver] | None = None
+        self._resolver: ScopedResolver | None = None
+        self._scope: QualifiedWorkScope | None = None
         self._task = asyncio.create_task(self._serve())
 
     async def open(
@@ -728,10 +1054,24 @@ class _ChildTask:
         """Open the child's scope and resolve its page on the child's task."""
 
         async def open_page() -> LiveView:
-            self._scope, self._page = await _open_page(scopes, page_type)
+            self._scope, self._resolver, self._page = await _open_page(
+                scopes, page_type
+            )
             return self._page
 
         return await self.call(open_page)
+
+    @property
+    def resolver(self) -> ScopedResolver:
+        if self._resolver is None:
+            raise LiveViewError("the child LiveView scope has not opened")
+        return self._resolver
+
+    @property
+    def resolve_provider_ref(self) -> ProviderRefResolver:
+        if self._scope is None:
+            raise LiveViewError("the child LiveView scope has not opened")
+        return self._scope.resolve_ref
 
     async def call[T](self, operation: Callable[[], Awaitable[T]]) -> T:
         """Run one operation on the child's task and return its result."""
@@ -798,7 +1138,7 @@ class _ChildTask:
                         LiveViewError("the child LiveView has ended")
                     )
             page, scope = self._page, self._scope
-            self._page = self._scope = None
+            self._page = self._resolver = self._scope = None
             await _close_page(page, scope)
 
 
@@ -811,6 +1151,11 @@ async def _drain_navigation(
     host: str,
     scheme: str,
     redirect_hosts: tuple[str, ...],
+    run_handle_params: Callable[
+        [LiveView, LiveRoute, dict[str, str], str, str], Awaitable[None]
+    ],
+    call_origin: str = "server_patch",
+    retain_last_patch_on_denial: bool = False,
 ) -> tuple[str, str, str] | None:
     """Consume queued navigation; run handle_params for patch chains."""
     pending = page._take_liveview_pending_redirect()
@@ -837,8 +1182,20 @@ async def _drain_navigation(
         ):
             raise LiveViewError("push_patch target must resolve to the current page")
         live_route, url_params, uri = resolved
+        previous_action = page._liveview_action
         page._liveview_action = live_route.action
-        await page.handle_params(url_params, uri)
+        try:
+            await run_handle_params(page, live_route, url_params, uri, call_origin)
+        except _LiveViewCallDenied:
+            page._liveview_action = previous_action
+            page._take_liveview_pending_redirect()
+            if retain_last_patch_on_denial:
+                return None if patch is None else ("patch", *patch)
+            raise
+        except HttpException:
+            page._liveview_action = previous_action
+            page._take_liveview_pending_redirect()
+            raise
         patch = (target, kind)
         pending = page._take_liveview_pending_redirect()
         if pending is None:
@@ -888,6 +1245,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
             socket: Annotated[WebSocket, Socket()],
             context: Annotated[WebSocketContext, Context()],
         ) -> None:
+            pipeline = current_invocation_pipeline_runner()
             if not _allowed(socket, options):
                 await _close(socket, 1008)
                 return
@@ -896,7 +1254,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
             origin_scheme = "https" if socket.url.scheme == "wss" else "http"
             site_flash = _SiteFlash(flash_codec, origin_host, origin_scheme)
             page: LiveView | None = None
-            page_scope: AbstractAsyncContextManager[ScopedResolver] | None = None
+            page_scope: QualifiedWorkScope | None = None
             incoming_task: asyncio.Task[_ChannelMessage] | None = None
             info_task: asyncio.Task[_Info | _AsyncTask] | None = None
             join_source: asyncio.Task[_ChannelMessage] | None = None
@@ -968,16 +1326,58 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                 finally:
                     await _close_page(closing_page, closing_scope)
 
-            async def drain(view: _View) -> tuple[str, str, str] | None:
-                return await _drain_navigation(
-                    view.page,
-                    registry.compiled,
-                    view.name,
-                    session,
-                    host=origin_host,
-                    scheme=origin_scheme,
-                    redirect_hosts=options.redirect_hosts,
-                )
+            async def drain(
+                view: _View,
+                *,
+                call_origin: str = "server_patch",
+                request_id: str | None = None,
+                retain_last_patch_on_denial: bool = False,
+            ) -> tuple[str, str, str] | None:
+                async def run_handle_params(
+                    callback_page: LiveView,
+                    matched_route: LiveRoute,
+                    params: dict[str, str],
+                    uri: str,
+                    origin: str,
+                ) -> None:
+                    await _invoke_handle_params(
+                        pipeline,
+                        context,
+                        view.resolver,
+                        callback_page,
+                        matched_route,
+                        params,
+                        uri,
+                        transport="websocket",
+                        call_origin=origin,
+                        request_id=request_id,
+                        resolve_provider_ref=view.resolve_provider_ref,
+                    )
+                    view.route = matched_route
+                    view.current_uri = uri
+
+                previous_route = view.route
+                previous_action = view.page._liveview_action
+                previous_uri = view.current_uri
+                try:
+                    return await _drain_navigation(
+                        view.page,
+                        registry.compiled,
+                        view.name,
+                        session,
+                        host=origin_host,
+                        scheme=origin_scheme,
+                        redirect_hosts=options.redirect_hosts,
+                        run_handle_params=run_handle_params,
+                        call_origin=call_origin,
+                        retain_last_patch_on_denial=retain_last_patch_on_denial,
+                    )
+                except _LiveViewCallDenied:
+                    if not retain_last_patch_on_denial:
+                        view.route = previous_route
+                        view.page._liveview_action = previous_action
+                        view.current_uri = previous_uri
+                    raise
 
             async def deliver(
                 view: _View,
@@ -1044,9 +1444,29 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                 target_value = message.payload.get("cid")
                 target = None if target_value is None else _positive_int(target_value)
                 try:
-                    reply = await view.page._handle_liveview_event(
-                        target, event, _event_value(message.payload)
+                    reply = await _invoke_handle_event(
+                        pipeline,
+                        context,
+                        view.resolver,
+                        view.page,
+                        view.route,
+                        target,
+                        event,
+                        event_type,
+                        _event_value(message.payload),
+                        request_id=message.ref,
+                        resolve_provider_ref=view.resolve_provider_ref,
                     )
+                    reply_payload = (
+                        None
+                        if reply is None
+                        else _json_object("LiveView event reply", reply)
+                    )
+                    drained = await drain(view, request_id=message.ref)
+                except _LiveViewCallDenied:
+                    view.page._discard_liveview_effects()
+                    await _reply(socket, message, "error", {"reason": "forbidden"})
+                    return "continue"
                 except _UnknownComponentError:
                     view.page._discard_liveview_effects()
                     await _reply(socket, message, "ok", {"reason": "unknown_target"})
@@ -1055,12 +1475,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                     view.page._discard_liveview_effects()
                     await _reply(socket, message, "ok", {"reason": "unknown_event"})
                     return "continue"
-                reply_payload = (
-                    None
-                    if reply is None
-                    else _json_object("LiveView event reply", reply)
-                )
-                return await deliver(view, message, await drain(view), reply_payload)
+                return await deliver(view, message, drained, reply_payload)
 
             async def run_info(view: _View, server_message: _Info | _AsyncTask) -> str:
                 if isinstance(server_message, _Info):
@@ -1089,7 +1504,12 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                         raise _CloseConnection(1011) from error
                     if not delivered:
                         return "continue"
-                return await deliver(view, None, await drain(view))
+                try:
+                    drained = await drain(view)
+                except _LiveViewCallDenied:
+                    view.page._discard_liveview_effects()
+                    return "continue"
+                return await deliver(view, None, drained)
 
             async def run_live_patch(view: _View, message: _ChannelMessage) -> str:
                 patch_url = message.payload.get("url")
@@ -1108,9 +1528,47 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                     await _reply(socket, message, "ok", {"link_redirect": True})
                     return "continue"
                 patch_route, patch_params, patch_uri = patch_resolved
+                previous_route = view.route
+                previous_action = view.page._liveview_action
+                previous_uri = view.current_uri
                 view.page._liveview_action = patch_route.action
-                await view.page.handle_params(patch_params, patch_uri)
-                return await deliver(view, message, await drain(view))
+                try:
+                    await _invoke_handle_params(
+                        pipeline,
+                        context,
+                        view.resolver,
+                        view.page,
+                        patch_route,
+                        patch_params,
+                        patch_uri,
+                        transport="websocket",
+                        call_origin="live_patch",
+                        request_id=message.ref,
+                        resolve_provider_ref=view.resolve_provider_ref,
+                    )
+                except _LiveViewCallDenied:
+                    view.route = previous_route
+                    view.page._liveview_action = previous_action
+                    view.current_uri = previous_uri
+                    view.page._discard_liveview_effects()
+                    await _send(
+                        socket,
+                        view.join.join_ref,
+                        None,
+                        view.join.topic,
+                        "live_patch",
+                        {"kind": "replace", "to": previous_uri},
+                    )
+                    await _reply(socket, message, "ok", {})
+                    return "continue"
+                view.route = patch_route
+                view.current_uri = patch_uri
+                drained = await drain(
+                    view,
+                    request_id=message.ref,
+                    retain_last_patch_on_denial=True,
+                )
+                return await deliver(view, message, drained)
 
             async def join_child(message: _ChannelMessage, view_id: str) -> None:
                 token = message.payload.get("session")
@@ -1164,9 +1622,18 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                     view_id,
                     message,
                     child_page,
+                    child_task.resolver,
+                    child_task.resolve_provider_ref,
+                    LiveRoute(
+                        child_token.resource.partition("?")[0],
+                        None,
+                        child_token.page,
+                        child_token.session,
+                    ),
                     _RenderState(main=False),
                     child_token.page,
                     child_nonce,
+                    current_uri=child_token.resource,
                     parent_id=child_token.parent_id,
                     task=child_task,
                 )
@@ -1431,7 +1898,14 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                     # the parent process. The official client joins children,
                     # also after a reconnect, with the tokens of the latest join.
                     root_nonce = new_view_nonce()
-                    page_scope, root_page = await _open_page(self._scopes, page_type)
+                    page_scope, page_resolver, root_page = await _open_page(
+                        self._scopes, page_type
+                    )
+                    active_page_scope = page_scope
+                    if active_page_scope is None:
+                        raise LiveViewError("the connected page scope is unavailable")
+                    active_page_resolver = page_resolver
+                    join_request_id = join.ref
                     page = root_page
                     # Each join starts the client's render tree afresh.
                     render_state = _RenderState()
@@ -1457,11 +1931,51 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                         connect_params,
                     )
                     try:
+
+                        async def run_join_params(
+                            callback_page: LiveView,
+                            matched_route: LiveRoute,
+                            params: dict[str, str],
+                            patch_uri: str,
+                            origin: str,
+                            *,
+                            resolver: ScopedResolver = active_page_resolver,
+                            scope: QualifiedWorkScope = active_page_scope,
+                            request_id: str | None = join_request_id,
+                        ) -> None:
+                            nonlocal live_route
+                            await _invoke_handle_params(
+                                pipeline,
+                                context,
+                                resolver,
+                                callback_page,
+                                matched_route,
+                                params,
+                                patch_uri,
+                                transport="websocket",
+                                call_origin=origin,
+                                request_id=request_id,
+                                resolve_provider_ref=scope.resolve_ref,
+                            )
+                            live_route = matched_route
+
                         await _run_on_mount(
                             registry.sessions.get(session, ()), root_page, mount_context
                         )
                         await root_page._mount_liveview(mount_context)
-                        await root_page.handle_params(join_params, uri)
+                        await _invoke_handle_params(
+                            pipeline,
+                            context,
+                            active_page_resolver,
+                            root_page,
+                            live_route,
+                            join_params,
+                            uri,
+                            transport="websocket",
+                            call_origin="join",
+                            request_id=join_request_id,
+                            resolve_provider_ref=active_page_scope.resolve_ref,
+                        )
                         if redirect_url is not None:
                             # The browser keeps the document of the page it
                             # first loaded; a page of another document loads
@@ -1475,6 +1989,8 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                             host=origin_host,
                             scheme=origin_scheme,
                             redirect_hosts=options.redirect_hosts,
+                            run_handle_params=run_join_params,
+                            call_origin="join_patch",
                         )
                         navigating = drained is not None and drained[0] != "patch"
                         rendered = (
@@ -1555,7 +2071,16 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                     await _reply(socket, join, "ok", join_reply)
 
                     root = _View(
-                        _ROOT_ID, join, root_page, render_state, name, root_nonce
+                        _ROOT_ID,
+                        join,
+                        root_page,
+                        active_page_resolver,
+                        active_page_scope.resolve_ref,
+                        live_route,
+                        render_state,
+                        name,
+                        root_nonce,
+                        current_uri=uri if drained is None else drained[1],
                     )
                     incoming_task = incoming_message_task()
                     info_task = asyncio.create_task(root_page._receive_liveview_info())

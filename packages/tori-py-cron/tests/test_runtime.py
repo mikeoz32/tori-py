@@ -2,15 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import (
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Iterable,
-    Mapping,
-)
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
+from types import TracebackType
 from uuid import UUID, uuid4
 
 import pytest
@@ -21,6 +16,7 @@ from tori_py import (
     ModuleId,
     ProviderRef,
     ProviderView,
+    QualifiedWorkScope,
     Scope,
     ScopedResolver,
 )
@@ -106,9 +102,8 @@ class _TestWorkScopes:
     def module_id(self) -> ModuleId:
         return self._module_id
 
-    @asynccontextmanager
-    async def open(self) -> AsyncIterator[ScopedResolver]:
-        yield _Resolver(self._providers)
+    def open(self) -> QualifiedWorkScope:
+        return _TestWorkScope(_Resolver(self._providers), self._providers)
 
     async def run[ResultT](
         self,
@@ -123,6 +118,30 @@ class _TestWorkScopes:
     ) -> ResultT:
         self.opened_modules.append(module_id)
         return await operation(_Resolver(self._providers))
+
+
+class _TestWorkScope(AbstractAsyncContextManager[ScopedResolver]):
+    def __init__(
+        self,
+        resolver: ScopedResolver,
+        providers: Mapping[Token, object],
+    ) -> None:
+        self._resolver = resolver
+        self._providers = providers
+
+    async def __aenter__(self) -> ScopedResolver:
+        return self._resolver
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        del exc_type, exc, tb
+
+    async def resolve_ref(self, ref: ProviderRef) -> object:
+        return self._providers[ref.token]
 
 
 class _RecordingPublisher[PayloadT]:

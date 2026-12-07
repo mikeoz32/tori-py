@@ -1079,20 +1079,24 @@ class LiveView(ABC):
         event: str,
         value: object,
     ) -> Mapping[str, object] | None:
-        component: LiveComponent | None = None
-        if target is not None:
-            self._initialize_liveview_components()
-            component = self._liveview_components_by_cid.get(target)
-            if component is None:
-                raise _UnknownComponentError("Unknown LiveView component target")
+        owner = self._liveview_event_owner(target)
         if event == "lv:clear-flash":
             # Phoenix's built-in flash dismissal, for pages and components alike.
             key = value.get("key") if isinstance(value, Mapping) else None
             self.clear_flash(key if isinstance(key, str) else None)
             return None
-        if component is None:
+        if owner is self:
             return await self.handle_event(event, value)
-        return await component.handle_event(event, value)
+        return await owner.handle_event(event, value)
+
+    def _liveview_event_owner(self, target: int | None) -> LiveView | LiveComponent:
+        if target is None:
+            return self
+        self._initialize_liveview_components()
+        component = self._liveview_components_by_cid.get(target)
+        if component is None:
+            raise _UnknownComponentError("Unknown LiveView component target")
+        return component
 
     async def _disconnect_liveview_components(self) -> None:
         self._initialize_liveview_components()

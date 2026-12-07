@@ -15,7 +15,9 @@ from tori_py import (
     WorkScopeFactory,
     controller,
     get,
+    get_pipeline_metadata,
 )
+from tori_py.core.pipeline import current_invocation_pipeline_runner
 from tori_py.http import HttpContext, HttpResponse
 
 from tori_py_liveview.endpoint import _Registry, gateway_type, initial_response
@@ -62,6 +64,32 @@ _BOOTSTRAP = b"""
 })();
 """
 _CLIENT = b"\n".join((_PHOENIX, _PHOENIX_LIVE_VIEW, _BOOTSTRAP))
+_PIPELINE_PROVIDER_METHODS = {
+    "guards": "can_activate",
+    "pipes": "transform",
+    "interceptors": "intercept",
+    "filters": "catch",
+}
+
+
+def _liveview_pipeline_fallbacks(
+    pages: Iterable[type[LiveView]],
+) -> tuple[ClassProvider, ...]:
+    providers: list[ClassProvider] = []
+    collected: set[type[object]] = set()
+    for page in pages:
+        targets = (page, page.handle_event, page.handle_params)
+        for target in targets:
+            for kind, method_name in _PIPELINE_PROVIDER_METHODS.items():
+                for binding in get_pipeline_metadata(target, kind):
+                    if (
+                        isinstance(binding, type)
+                        and callable(getattr(binding, method_name, None))
+                        and binding not in collected
+                    ):
+                        providers.append(ClassProvider(binding, binding))
+                        collected.add(binding)
+    return tuple(providers)
 
 
 def _routes(page: type[object]) -> tuple[LiveViewMetadata, ...]:
@@ -98,6 +126,7 @@ def _page_controller(
                 registry.compiled,
                 scopes=self._scopes,
                 pages=registry.pages,
+                pipeline=current_invocation_pipeline_runner(),
             )
 
     PageController.__module__ = __name__
@@ -218,6 +247,7 @@ class LiveViewModule:
                     ClassProvider(gateway),
                 ),
                 controllers=controllers,
+                fallback_providers=_liveview_pipeline_fallbacks(seen_pages),
             )
 
         return DeferredModule(cls, key, materialize)

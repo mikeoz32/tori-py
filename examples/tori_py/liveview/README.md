@@ -27,6 +27,29 @@ Phoenix Channel events and renders.
 The hard-coded secret is for this local example only. Production deployments
 must supply a strong shared secret from configuration.
 
+## Callback pipeline example
+
+Run the separate pipeline-focused application with:
+
+```text
+uv run tori-py run examples.tori_py.liveview.pipeline_app:create_application
+```
+
+Open `http://127.0.0.1:8000/pipeline?q=hello`. The page demonstrates a
+callback-local authorization guard that denies `admin-action` while leaving the
+channel available for the next event; a `handle_params` guard and pipe on HTTP
+mount, connected join, browser `live_patch`, and server `push_patch`; a pipe on
+both page and targeted component event values; and a handler filter for one
+deliberate `filtered-error`. The global middleware and interceptor record their
+before/after order. The interceptor also records typed `LiveViewCallContext`
+fields, including call kind, transport, route/action, event, params, connection,
+and targeted component identity.
+
+The sample exports `ComponentEventPipe` from a provider module and imports that
+module into the LiveView module, so component enhancer resolution uses the page
+scope. A denied HTTP mount returns 403. A denied navigation keeps the previous
+params and action; a later event confirms that the WebSocket remains connected.
+
 ## Browser E2E
 
 Install Chromium once and run the explicit browser test:
@@ -46,3 +69,18 @@ link, bundled rounded geometry, an application-owned CSS token override, and the
 component class contract. The file is named outside normal pytest discovery so
 browser installation remains an explicit local gate rather than an implicit CI
 requirement.
+
+Run the focused pipeline browser smoke test separately with:
+
+```text
+uv run pytest examples/tori_py/liveview/pipeline_e2e.py
+```
+
+See the [pipeline E2E test](pipeline_e2e.py) for the executable browser
+scenarios.
+
+It checks HTTP denial, allowed and denied event behavior on one connected
+socket, page and component pipes, HTTP/client/server `handle_params` calls,
+denied patch state restoration, `LiveViewCallContext` metadata and component
+identity, and middleware/interceptor/filter execution. Both browser tests use
+the vendored official Phoenix clients and require Chromium.

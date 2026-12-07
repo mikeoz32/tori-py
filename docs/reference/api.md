@@ -357,6 +357,8 @@ Principal public API:
 - Composition: `LiveViewModule`, `LiveViewOptions`.
 - Page and component lifecycle: `LiveView`, `LiveComponent`, `MountContext`,
   `live_view`, `LiveView.send_info`, `LiveView.handle_info`.
+- Per-call execution metadata: `LiveViewCallContext`, a typed `ExecutionContext`
+  for page and component `handle_event` calls and page `handle_params` calls.
 - Components: `LiveView.live_component` and, for nested components,
   `LiveComponent.live_component`.
 - Child LiveViews: `LiveView.live_render` and

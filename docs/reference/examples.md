@@ -42,6 +42,7 @@ larger gateway on Task API Part 1; test it with
 | Example | Exact command | Demonstrates |
 | --- | --- | --- |
 | LiveView UI showcase | `uv run tori-py run examples.tori_py.liveview.app:create_application` | HTTP disconnected mount, signed WebSocket join, Phoenix page/component/stream/form events, stateless UI helpers with server-owned validation, rounded skin and application token override acceptance, and reconnect behavior |
+| LiveView callback pipelines | `uv run tori-py run examples.tori_py.liveview.pipeline_app:create_application` | Event-local authorization with a live channel after denial, page and targeted component pipes, params guards/pipes across HTTP mount, WebSocket join, client live_patch and server push_patch, typed call context, and middleware/interceptor/filter traces; browser smoke: `uv run pytest examples/tori_py/liveview/pipeline_e2e.py` |
 | LiveView UI gallery | `uv run tori-py run examples.tori_py.liveview_ui_gallery.app:create_application` | Every UI component by family in an application shell with live navigation, the bundled themes and skins, a theme and a skin the application defines, and a chat that streams from a scripted model without an API key |
 | LiveView Kit chat | `uv run python -m examples.tori_py.liveview_kit.app` | A complete chat page from one `respond()` generator with a scripted model: a streamed reply with reasoning, a tool call, sources, and usage, stop, a failed reply and retry, and conversations restored through `initial_messages` and `reply_finished`; two adapter examples map a real provider's stream to the same events |
 
@@ -51,6 +52,11 @@ test is described in
 [Testing LiveView](../techniques/liveview/testing.md#browser-tests); the gallery
 is the application under test for the `tori-py-liveview-ui` browser scenarios
 in `packages/tori-py-liveview-ui/tests/features/`.
+The callback pipeline browser smoke command is
+`uv run pytest examples/tori_py/liveview/pipeline_e2e.py`; see
+[Testing LiveView](../techniques/liveview/testing.md#browser-tests) for browser
+setup and the [pipeline E2E test on GitHub](https://github.com/mikeoz32/tori-py/blob/main/examples/tori_py/liveview/pipeline_e2e.py)
+for the executable scenarios.
 The chat is described in the [LiveView Kit](../techniques/liveview-kit/index.md)
 guide and is the application under test for the scenarios in
 `packages/tori-py-liveview-kit/tests/features/`.

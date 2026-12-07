@@ -60,12 +60,14 @@ class ModuleSpec:
     controllers: Iterable[type[object]] = ()
     exports: Iterable[Token] = ()
     global_: bool = False
+    fallback_providers: Iterable[ProviderDeclaration] = ()
 
     def __post_init__(self) -> None:
         imports = _as_tuple(self.imports)
         providers = _as_tuple(self.providers)
         controllers = _as_tuple(self.controllers)
         exports = _as_tuple(self.exports)
+        fallback_providers = _as_tuple(self.fallback_providers)
         for imported in imports:
             if not isinstance(imported, type) and not isinstance(
                 imported, DeferredModule
@@ -81,6 +83,14 @@ class ModuleSpec:
             ):
                 raise BootstrapError(
                     "module providers must be provider declarations or classes",
+                    code="provider.invalid_declaration",
+                )
+        for provider in fallback_providers:
+            if not isinstance(
+                provider, (ValueProvider, ClassProvider, FactoryProvider, AliasProvider)
+            ):
+                raise BootstrapError(
+                    "fallback providers must be provider declarations",
                     code="provider.invalid_declaration",
                 )
         for controller in controllers:
@@ -99,6 +109,7 @@ class ModuleSpec:
         object.__setattr__(self, "providers", providers)
         object.__setattr__(self, "controllers", controllers)
         object.__setattr__(self, "exports", exports)
+        object.__setattr__(self, "fallback_providers", fallback_providers)
 
 
 type ModuleFactory = Callable[[], ModuleSpec | Awaitable[ModuleSpec]]

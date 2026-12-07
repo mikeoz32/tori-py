@@ -144,6 +144,48 @@ and state; final confirmation disconnects and forgets only components still
 absent. HTTP-only components, nested ones included, are disconnected after the
 response is built.
 
+### 3.3.1 Per-call Tori pipelines
+
+Every `handle_event` and `handle_params` callback runs through Tori's shared
+`InvocationPipelineRunner`, which is also used by the HTTP and WebSocket
+adapters. LiveView supplies per-call bindings and transport context; it does
+not maintain a separate pipeline executor. The established stage order remains
+application middleware, guards, argument binding, pipes, interceptors, then the
+callback. Application-wide bindings apply to each callback. Local bindings run
+from the page class, through the component class for a targeted component
+event, to the callback method. Exception filters use method, component, page,
+then application order, with transport aborts passed through.
+
+The public `LiveViewCallContext` implements `ExecutionContext` and identifies
+itself with `execution_kind="liveview"`. It exposes the callback kind and
+origin, transport, action, and typed event/component or params/URI details.
+Its immutable `metadata` retains the underlying HTTP request or native socket
+and the WebSocket connection id. A WebSocket event uses its Phoenix message ref
+as `request_id` when available. The callback's resolver is qualified to its
+page module. The runner receives that request scope's exact provider-ref
+resolver, so application-wide qualified bindings resolve in the active page
+scope too. Child LiveView tasks receive their runner and scope resolver
+explicitly because their task context is intentionally clean.
+
+The LiveView module adds the same class-provider fallback used for page classes
+and `handle_event`/`handle_params` methods. Component classes cannot be found
+from page declarations without scanning, so a component enhancer class must be
+registered as a provider visible to the LiveView module or exported from an
+imported module.
+
+With no exception filter replacing a denial, the callback boundary maps it by
+transport. An event denial skips the handler, discards queued effects, replies
+to that event with `forbidden`, and keeps the socket open. A denied
+`handle_params` answers an HTTP render with 403; a connected join uses Phoenix's
+`reload` error with status 403. For a denied client `live_patch`, the server
+restores the last accepted URI with a `replace` live-patch push before replying
+successfully with an empty channel response. The pinned Phoenix client then
+keeps its current page URL and does not reload or rejoin; the same socket stays
+open. A denied connected server patch emits no patch or diff and keeps the
+socket open; when the patch was queued by an event, that event receives the
+`forbidden` reply. Denied patches restore the previous route, action, and URI,
+and their queued effects are discarded.
+
 ### 3.4 Streams
 
 `LiveView.stream_insert(container_id, item_id, rendered, at=-1, limit=None)`,

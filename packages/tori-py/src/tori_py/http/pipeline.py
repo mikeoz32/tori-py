@@ -8,17 +8,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import Protocol, cast
 
-from tori_py.core.compiler import CompiledGraph, ModuleId, ProviderRef
-from tori_py.core.errors import BootstrapError, PipelineStateError
+from tori_py.core.compiler import CompiledGraph, ModuleId
+from tori_py.core.errors import BootstrapError
 from tori_py.core.options import PipelineOptions
-from tori_py.core.pipeline import PipelineBindings
+from tori_py.core.pipeline import InvocationPipelineRunner, PipelineBindings
 from tori_py.core.protocols import (
     ArgumentMetadata,
-    ExceptionFilter,
-    Guard,
-    Interceptor,
-    Middleware,
-    Pipe,
     PipelineResult,
 )
 from tori_py.core.runtime import RequestScope
@@ -28,8 +23,6 @@ from tori_py.http.errors import HttpException
 from tori_py.http.routes import RoutePlan
 
 logger = logging.getLogger("tori_py.http.pipeline")
-
-type AsyncStep = Callable[[], Awaitable[PipelineResult]]
 
 
 class HttpPipelineAdapter(Protocol):
@@ -70,12 +63,14 @@ class PipelineExecutor:
         self.transport = transport
         self.global_tokens = global_tokens
         self.global_pipeline = self._qualify_global(global_tokens)
+        self.invocation_pipeline = InvocationPipelineRunner(self.global_pipeline)
 
     def configure_global(self, global_tokens: PipelineOptions) -> None:
         """Replace global registrations before transport binding."""
 
         self.global_tokens = global_tokens
         self.global_pipeline = self._qualify_global(global_tokens)
+        self.invocation_pipeline.configure_global(self.global_pipeline)
 
     def _qualify_global(self, global_tokens: PipelineOptions) -> PipelineBindings:
         return self._qualify_bindings(
@@ -156,7 +151,8 @@ class PipelineExecutor:
         plan: RoutePlan,
         bind_arguments: Callable[[], Awaitable[dict[str, object]]],
     ) -> PipelineResult:
-        return await _handler_result(plan, await bind_arguments())
+        with self.invocation_pipeline.activate():
+            return await _handler_result(plan, await bind_arguments())
 
     async def handle_routing_error(
         self,
@@ -190,93 +186,8 @@ class PipelineExecutor:
         *,
         bind_arguments: Callable[[], Awaitable[dict[str, object]]],
     ) -> PipelineResult:
-        middleware = [
-            cast(Middleware, instance)
-            for instance in await self._resolve_pipeline(
-                self.global_pipeline.middleware, scope
-            )
-        ]
-        middleware += [
-            cast(Middleware, instance)
-            for instance in await self._resolve_pipeline(
-                plan.controller_pipeline.middleware, scope
-            )
-        ]
-        middleware += [
-            cast(Middleware, instance)
-            for instance in await self._resolve_pipeline(
-                plan.route_pipeline.middleware, scope
-            )
-        ]
-
-        async def terminal() -> PipelineResult:
-            await self._run_guards(plan, context, scope)
-            arguments = await bind_arguments()
-            await self._run_pipes(plan, context, scope, arguments)
-            return await self._run_interceptors(
-                plan,
-                context,
-                scope,
-                lambda: _handler_result(plan, arguments),
-            )
-
-        async def dispatch(index: int) -> PipelineResult:
-            if index == len(middleware):
-                return await terminal()
-            called = False
-
-            async def next_once() -> PipelineResult:
-                nonlocal called
-                if called:
-                    raise PipelineStateError("pipeline next callback was called twice")
-                called = True
-                return await dispatch(index + 1)
-
-            result = await middleware[index].handle(context, next_once)
-            return self.transport.normalize_result(result)
-
-        return await dispatch(0)
-
-    async def _run_guards(
-        self,
-        plan: RoutePlan,
-        context: HttpContext,
-        scope: RequestScope,
-    ) -> None:
-        guards = [
-            cast(Guard, instance)
-            for bindings in (
-                self.global_pipeline.guards,
-                plan.controller_pipeline.guards,
-                plan.route_pipeline.guards,
-            )
-            for instance in await self._resolve_pipeline(bindings, scope)
-        ]
-        for guard in guards:
-            if not await guard.can_activate(context):
-                raise HttpException(403, "Forbidden.")
-
-    async def _run_pipes(
-        self,
-        plan: RoutePlan,
-        context: HttpContext,
-        scope: RequestScope,
-        arguments: dict[str, object],
-    ) -> None:
-        del context
-        all_pipes = [
-            cast(Pipe, instance)
-            for bindings in (
-                self.global_pipeline.pipes,
-                plan.controller_pipeline.pipes,
-                plan.route_pipeline.pipes,
-            )
-            for instance in await self._resolve_pipeline(bindings, scope)
-        ]
-        for parameter in plan.parameters:
-            if parameter.kind in {"context", "inject"}:
-                continue
-            metadata = ArgumentMetadata(
+        pipe_arguments = tuple(
+            ArgumentMetadata(
                 parameter_name=parameter.name,
                 binding_kind=parameter.kind,
                 source_name=parameter.source,
@@ -284,44 +195,19 @@ class PipelineExecutor:
                 route_id=plan.route_id,
                 module_id=_module_label(plan.module_id),
             )
-            for pipe in all_pipes:
-                arguments[parameter.name] = await pipe.transform(
-                    arguments[parameter.name], metadata
-                )
-
-    async def _run_interceptors(
-        self,
-        plan: RoutePlan,
-        context: HttpContext,
-        scope: RequestScope,
-        terminal: AsyncStep,
-    ) -> PipelineResult:
-        interceptors = [
-            cast(Interceptor, instance)
-            for bindings in (
-                self.global_pipeline.interceptors,
-                plan.controller_pipeline.interceptors,
-                plan.route_pipeline.interceptors,
-            )
-            for instance in await self._resolve_pipeline(bindings, scope)
-        ]
-
-        async def dispatch(index: int) -> PipelineResult:
-            if index == len(interceptors):
-                return await terminal()
-            called = False
-
-            async def next_once() -> PipelineResult:
-                nonlocal called
-                if called:
-                    raise PipelineStateError("pipeline next callback was called twice")
-                called = True
-                return await dispatch(index + 1)
-
-            result = await interceptors[index].intercept(context, next_once)
-            return self.transport.normalize_result(result)
-
-        return await dispatch(0)
+            for parameter in plan.parameters
+            if parameter.kind not in {"context", "inject"}
+        )
+        return await self.invocation_pipeline.run(
+            context,
+            (plan.controller_pipeline, plan.route_pipeline),
+            bind_arguments=bind_arguments,
+            pipe_arguments=pipe_arguments,
+            handler=lambda arguments: _handler_result(plan, arguments),
+            normalize_result=self.transport.normalize_result,
+            guard_denied=lambda: HttpException(403, "Forbidden."),
+            resolve_provider_ref=scope.resolve_ref,
+        )
 
     async def _handle_exception(
         self,
@@ -330,50 +216,35 @@ class PipelineExecutor:
         context: HttpContext,
         scope: RequestScope,
     ) -> PipelineResult:
-        if self.transport.is_abort_exception(error):
-            raise error
-        filter_groups = (
-            (plan.route_pipeline.filters, plan.controller_pipeline.filters)
-            if plan is not None
-            else ()
-        ) + (self.global_pipeline.filters,)
-        for bindings in filter_groups:
-            for binding in bindings:
-                try:
-                    filter_instance = cast(
-                        ExceptionFilter,
-                        await scope.resolve_ref(binding)
-                        if isinstance(binding, ProviderRef)
-                        else binding,
-                    )
-                except BaseException as resolution_error:
-                    if self.transport.is_abort_exception(resolution_error):
-                        raise
-                    if not isinstance(resolution_error, Exception):
-                        raise
-                    log_http_emergency(
-                        logger,
-                        "tori_py.http.exception_filter_resolution_failed",
-                    )
-                    continue
-                try:
-                    result = await filter_instance.catch(error, context)
-                    if isinstance(result, PipelineResult):
-                        return result
-                    native = self.transport.native_response_result(result)
-                    if native is not None:
-                        return native
-                    raise TypeError("exception filter must return PipelineResult")
-                except BaseException as filter_error:
-                    if self.transport.is_abort_exception(filter_error):
-                        raise
-                    if not isinstance(filter_error, Exception):
-                        raise
-                    log_http_emergency(
-                        logger,
-                        "tori_py.http.exception_filter_failed",
-                    )
-        return self.transport.render_exception(error, context)
+        def normalize_filter_result(value: object) -> PipelineResult | None:
+            if isinstance(value, PipelineResult):
+                return value
+            return self.transport.native_response_result(value)
+
+        def log_filter_failure(stage: str) -> None:
+            suffix = "resolution_failed" if stage == "resolution" else "failed"
+            log_http_emergency(
+                logger,
+                f"tori_py.http.exception_filter_{suffix}",
+            )
+
+        groups = (
+            (plan.route_pipeline, plan.controller_pipeline) if plan is not None else ()
+        )
+        filtered = await self.invocation_pipeline.catch_exception(
+            error,
+            context,
+            groups,
+            is_abort_exception=self.transport.is_abort_exception,
+            normalize_filter_result=normalize_filter_result,
+            on_filter_failure=log_filter_failure,
+            resolve_provider_ref=scope.resolve_ref,
+        )
+        return (
+            self.transport.render_exception(error, context)
+            if filtered is None
+            else filtered
+        )
 
     async def _render_exception(
         self,
@@ -410,18 +281,6 @@ class PipelineExecutor:
                 "tori_py.http.emergency_response_failed",
             )
             raise
-
-    async def _resolve_pipeline(
-        self,
-        bindings: Sequence[object],
-        scope: RequestScope,
-    ) -> list[object]:
-        return [
-            await scope.resolve_ref(binding)
-            if isinstance(binding, ProviderRef)
-            else binding
-            for binding in bindings
-        ]
 
     def _qualify_bindings(
         self,

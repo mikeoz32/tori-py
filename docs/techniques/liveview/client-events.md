@@ -82,6 +82,42 @@ return a reply too.
 `this.pushEventTo(selector, event, payload)` targets a component when the
 selector matches an element inside it, as `phx-target` does.
 
+### Guard and transform each event
+
+LiveView `handle_event()` methods use Tori's normal per-call pipeline. Decorate
+the callback with `use_guards()` or `use_pipes()` from `tori_py` to run the
+configured enhancer for each matching event. The callback receives a typed
+`LiveViewCallContext` through Tori's `ExecutionContext` protocol:
+
+```python
+from tori_py import ExecutionContext, use_guards
+from tori_py_liveview import LiveViewCallContext
+
+
+class EventAccessGuard:
+    async def can_activate(self, context: ExecutionContext) -> bool:
+        if isinstance(context, LiveViewCallContext):
+            if context.call_kind == "handle_event":
+                return context.event != "admin-action"
+        return True
+```
+
+`LiveViewCallContext` has `execution_kind == "liveview"`, typed fields for the
+event, value, target, component, route, and action, and an immutable `metadata`
+mapping with the native request/socket details. The `transport` field says
+`http` or `websocket`; a WebSocket event's `request_id` is its Phoenix message
+ref when present. `use_pipes()` on a page or component `handle_event()` can
+transform its typed `event` or `value` arguments before the handler runs. A
+targeted component event runs bindings from the page, component class, and
+method, while application-wide pipeline bindings run for every callback.
+
+If a guard denies an event, the handler does not run. Tori replies to that one
+event with `{status: "error", response: {reason: "forbidden"}}`, discards
+effects queued for that callback, and keeps the socket open so later events can
+still run. Component enhancer classes must be registered as providers visible
+from the LiveView module; page and page-method enhancer classes use the normal
+class-provider fallback.
+
 ## Push Events to the Browser
 
 `push_event(event, payload=None, *, dispatch="after")` queues an event that

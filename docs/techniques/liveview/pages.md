@@ -123,6 +123,45 @@ async def mount(self, context: MountContext) -> None:
 Both request types are Starlette `HTTPConnection` objects, so headers, cookies,
 and the client address read the same way in both phases.
 
+### Per-call callback pipelines
+
+Tori runs every page `handle_params()` and `handle_event()` through its shared
+HTTP/WebSocket invocation pipeline. The application-wide middleware, guards,
+pipes, interceptors, and filters therefore apply to LiveView callbacks too.
+Page-class and callback-method decorators use Tori's existing enhancer APIs.
+A targeted component event also includes the component class bindings; the
+component's enhancer providers must be explicitly registered in a module
+visible to the LiveView module.
+
+Each callback receives a public `LiveViewCallContext` through Tori's generic
+`ExecutionContext` protocol. Narrow with `isinstance(context,
+LiveViewCallContext)` to read `call_kind`, `call_origin`, `transport`, `action`,
+and typed event/component or params/URI fields. Its `metadata` is immutable and
+preserves the underlying HTTP request or WebSocket socket and connection id.
+For a connected callback, `request_id` is the Phoenix message ref when there is
+one. The resolver uses the page module's DI scope, including for callbacks on
+child LiveViews.
+
+`handle_params()` passes through guards and pipes after every HTTP mount,
+connected join, client `live_patch`, and server-initiated patch. A denied call
+does not invoke `handle_params()` and maps to the active transport:
+
+- HTTP render: the request returns 403.
+- Connected join: Phoenix receives a `reload` error with status 403; the
+  browser reload then receives the same HTTP status.
+- Client `live_patch`: the server restores the last accepted URI with a
+  `replace` patch, then sends an empty successful channel reply. The pinned
+  Phoenix client keeps the URL and same socket instead of reloading and
+  rejoining.
+- Server-initiated patch: no patch or diff is sent and the socket remains open.
+  If an event queued the patch, that event receives the `forbidden` reply.
+
+Denied patches discard callback effects and restore the previous route and
+`live_action`; the last accepted URI is restored for client `live_patch` too.
+Event denial likewise rejects only that event and leaves later events available
+on the same socket. Configured exception filters may handle a pipeline
+exception using Tori's normal filter order.
+
 ### Connect Params
 
 `connect_params` mirrors Phoenix `get_connect_params`. Add your own params by
