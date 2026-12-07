@@ -149,15 +149,18 @@ does not invoke `handle_params()` and maps to the active transport:
 - HTTP render: the request returns 403.
 - Connected join: Phoenix receives a `reload` error with status 403; the
   browser reload then receives the same HTTP status.
-- Client `live_patch`: that message receives a `forbidden` reply and the socket
-  remains open.
+- Client `live_patch`: the server restores the last accepted URI with a
+  `replace` patch, then sends an empty successful channel reply. The pinned
+  Phoenix client keeps the URL and same socket instead of reloading and
+  rejoining.
 - Server-initiated patch: no patch or diff is sent and the socket remains open.
   If an event queued the patch, that event receives the `forbidden` reply.
 
 Denied patches discard callback effects and restore the previous route and
-`live_action`. Event denial likewise rejects only that event and leaves later
-events available on the same socket. Configured exception filters may handle a
-pipeline exception using Tori's normal filter order.
+`live_action`; the last accepted URI is restored for client `live_patch` too.
+Event denial likewise rejects only that event and leaves later events available
+on the same socket. Configured exception filters may handle a pipeline
+exception using Tori's normal filter order.
 
 ### Connect Params
 

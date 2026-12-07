@@ -493,6 +493,7 @@ class _View:
     name: str
     # The mount nonce the tokens of this view's children bind to.
     nonce: str
+    current_uri: str
     parent_id: str | None = None
     # A child view runs on a task of its own; the main view needs none.
     task: _ChildTask | None = None
@@ -1146,6 +1147,7 @@ async def _drain_navigation(
         [LiveView, LiveRoute, dict[str, str], str, str], Awaitable[None]
     ],
     call_origin: str = "server_patch",
+    retain_last_patch_on_denial: bool = False,
 ) -> tuple[str, str, str] | None:
     """Consume queued navigation; run handle_params for patch chains."""
     pending = page._take_liveview_pending_redirect()
@@ -1176,7 +1178,13 @@ async def _drain_navigation(
         page._liveview_action = live_route.action
         try:
             await run_handle_params(page, live_route, url_params, uri, call_origin)
-        except _LiveViewCallDenied, HttpException:
+        except _LiveViewCallDenied:
+            page._liveview_action = previous_action
+            page._take_liveview_pending_redirect()
+            if retain_last_patch_on_denial:
+                return None if patch is None else ("patch", *patch)
+            raise
+        except HttpException:
             page._liveview_action = previous_action
             page._take_liveview_pending_redirect()
             raise
@@ -1315,6 +1323,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                 *,
                 call_origin: str = "server_patch",
                 request_id: str | None = None,
+                retain_last_patch_on_denial: bool = False,
             ) -> tuple[str, str, str] | None:
                 async def run_handle_params(
                     callback_page: LiveView,
@@ -1337,6 +1346,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                         resolve_provider_ref=view.resolve_provider_ref,
                     )
                     view.route = matched_route
+                    view.current_uri = uri
 
                 return await _drain_navigation(
                     view.page,
@@ -1348,6 +1358,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                     redirect_hosts=options.redirect_hosts,
                     run_handle_params=run_handle_params,
                     call_origin=call_origin,
+                    retain_last_patch_on_denial=retain_last_patch_on_denial,
                 )
 
             async def deliver(
@@ -1501,6 +1512,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                 patch_route, patch_params, patch_uri = patch_resolved
                 previous_route = view.route
                 previous_action = view.page._liveview_action
+                previous_uri = view.current_uri
                 view.page._liveview_action = patch_route.action
                 try:
                     await _invoke_handle_params(
@@ -1516,14 +1528,28 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                         request_id=message.ref,
                         resolve_provider_ref=view.resolve_provider_ref,
                     )
-                    view.route = patch_route
-                    drained = await drain(view, request_id=message.ref)
                 except _LiveViewCallDenied:
                     view.route = previous_route
                     view.page._liveview_action = previous_action
+                    view.current_uri = previous_uri
                     view.page._discard_liveview_effects()
-                    await _reply(socket, message, "error", {"reason": "forbidden"})
+                    await _send(
+                        socket,
+                        view.join.join_ref,
+                        None,
+                        view.join.topic,
+                        "live_patch",
+                        {"kind": "replace", "to": previous_uri},
+                    )
+                    await _reply(socket, message, "ok", {})
                     return "continue"
+                view.route = patch_route
+                view.current_uri = patch_uri
+                drained = await drain(
+                    view,
+                    request_id=message.ref,
+                    retain_last_patch_on_denial=True,
+                )
                 return await deliver(view, message, drained)
 
             async def join_child(message: _ChannelMessage, view_id: str) -> None:
@@ -1589,6 +1615,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                     _RenderState(main=False),
                     child_token.page,
                     child_nonce,
+                    current_uri=child_token.resource,
                     parent_id=child_token.parent_id,
                     task=child_task,
                 )
@@ -2035,6 +2062,7 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                         render_state,
                         name,
                         root_nonce,
+                        current_uri=uri if drained is None else drained[1],
                     )
                     incoming_task = incoming_message_task()
                     info_task = asyncio.create_task(root_page._receive_liveview_info())

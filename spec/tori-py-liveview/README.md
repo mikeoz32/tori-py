@@ -117,8 +117,11 @@ This directory records the executable contract for `tori-py-liveview`.
     explicitly visible provider. Event guard denial rejects only that event
     with `forbidden`, discards its queued effects, and keeps the socket open.
     A denied `handle_params` returns HTTP 403, a Phoenix `reload` join error,
-    or a `forbidden` live-patch reply according to its transport. A denied
-    server patch emits no patch or diff and does not disconnect the socket.
+    or, for client `live_patch`, a replace patch to the last accepted URI
+    followed by an empty successful channel reply. That response keeps the URL
+    and same socket without triggering the pinned Phoenix client's reload. A
+    denied server patch emits no patch or diff and does not disconnect the
+    socket.
 
 The complete architectural and wire contract is maintained in
 `TORI_PY_LIVEVIEW_ARCHITECTURE.md`.

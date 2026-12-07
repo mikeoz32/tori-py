@@ -796,6 +796,33 @@ class PipelineParamsLive(LiveView):
         return f"<output>{self.params_value}:{self.count}</output>"
 
 
+@live_view("/pipeline-chain")
+class ChainedPipelineLive(LiveView):
+    def __init__(self) -> None:
+        self.step = "initial"
+        self.count = 0
+
+    async def handle_params(self, params: dict[str, str], uri: str) -> None:
+        del uri
+        self.step = params.get("step", "initial")
+        mode = params.get("mode")
+        if self.step == "one" and mode == "single":
+            self.push_patch("/pipeline-chain?step=two&deny=server_patch")
+        elif self.step == "deep-one" and mode == "deep":
+            self.push_patch("/pipeline-chain?step=deep-two&mode=deep")
+        elif self.step == "deep-two" and mode == "deep":
+            self.push_patch("/pipeline-chain?step=deep-three&deny=server_patch")
+
+    async def handle_event(self, event: str, value: object) -> None:
+        del value
+        if event != "increment":
+            raise UnknownEventError(event)
+        self.count += 1
+
+    def render(self) -> str:
+        return f"<output>{self.step}:{self.count}</output>"
+
+
 async def _pipeline_application(
     *,
     middleware: tuple[str, ...] = (),
@@ -810,6 +837,7 @@ async def _pipeline_application(
         pages=[
             PipelineEventsLive,
             PipelineParamsLive,
+            ChainedPipelineLive,
             PipelinePipesLive,
             PipelineComponentLive,
         ],
@@ -1155,14 +1183,98 @@ async def test_live_patch_guard_rejects_patch_and_keeps_socket_alive() -> None:
             {"type": "websocket.disconnect", "code": 1000, "reason": ""},
         )
 
-        replies = _replies(sent)
-        assert cast(dict[str, object], replies[1][4]) == {
-            "status": "error",
-            "response": {"reason": "forbidden"},
+        messages = [
+            cast(list[object], json.loads(cast(str, message["text"])))
+            for message in sent
+            if message["type"] == "websocket.send"
+        ]
+        assert messages[1][3] == "live_patch"
+        assert messages[1][4] == {
+            "kind": "replace",
+            "to": "http://testserver/pipeline-params",
         }
-        assert cast(dict[str, object], replies[2][4]) == {
+        assert messages[2][3] == "phx_reply"
+        assert cast(dict[str, object], messages[2][4]) == {
+            "status": "ok",
+            "response": {},
+        }
+        assert messages[3][3] == "phx_reply"
+        assert cast(dict[str, object], messages[3][4]) == {
             "status": "ok",
             "response": {"diff": {"s": ["<output>allowed:1</output>"]}},
+        }
+    finally:
+        await application.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_client_patch_keeps_last_accepted_state_after_chained_denial() -> None:
+    application, _ = await _pipeline_application()
+    try:
+        page = await _request(application, "/pipeline-chain")
+        token = _token(page.text)
+        sent = await _call_websocket(
+            application,
+            "/_tori/live/websocket",
+            _join_pages(token, "http://testserver/pipeline-chain"),
+            _live_patch(
+                "http://testserver/pipeline-chain?step=one&mode=single",
+                ref="2",
+            ),
+            _receive_text(
+                [
+                    "1",
+                    "3",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "increment", "value": None},
+                ]
+            ),
+            _live_patch(
+                "http://testserver/pipeline-chain?step=deep-one&mode=deep",
+                ref="4",
+            ),
+            _receive_text(
+                [
+                    "1",
+                    "5",
+                    "lv:tori-live-root",
+                    "event",
+                    {"type": "click", "event": "increment", "value": None},
+                ]
+            ),
+            {"type": "websocket.disconnect", "code": 1000, "reason": ""},
+        )
+
+        messages = [
+            cast(list[object], json.loads(cast(str, message["text"])))
+            for message in sent
+            if message["type"] == "websocket.send"
+        ]
+        assert messages[1][3] == "phx_reply"
+        assert cast(dict[str, object], messages[1][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>one:0</output>"]}},
+        }
+        assert messages[2][3] == "phx_reply"
+        assert cast(dict[str, object], messages[2][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>one:1</output>"]}},
+        }
+        assert messages[3][3] == "live_patch"
+        assert messages[3][4] == {
+            "kind": "push",
+            "to": "/pipeline-chain?step=deep-two&mode=deep",
+        }
+        assert messages[4][3] == "phx_reply"
+        assert cast(dict[str, object], messages[4][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>deep-two:1</output>"]}},
+        }
+        assert messages[5][3] == "phx_reply"
+        assert cast(dict[str, object], messages[5][4]) == {
+            "status": "ok",
+            "response": {"diff": {"s": ["<output>deep-two:2</output>"]}},
         }
     finally:
         await application.shutdown()

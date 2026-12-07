@@ -132,10 +132,12 @@ Guard denial rejects only the current browser event with a `forbidden` event
 reply; the socket remains usable, and that callback's queued effects are
 discarded. A denied `handle_params` returns HTTP 403 during the initial render,
 uses Phoenix's `reload` join error for a connected join, and rejects a client
-`live_patch` with a `forbidden` reply while keeping the socket open. A denied
-server-initiated patch emits no patch or diff and keeps the socket open; if it
-was queued during an event, that event receives the `forbidden` reply. Route
-and action state are restored when a patch is denied.
+`live_patch` by restoring the last accepted URI with a `replace` patch and an
+empty successful channel reply. The pinned Phoenix client keeps the current URL
+and same socket instead of reloading and rejoining. A denied server-initiated
+patch emits no patch or diff and keeps the socket open; if it was queued during
+an event, that event receives the `forbidden` reply. Route, action, and URI
+state are restored when a patch is denied.
 
 ```python
 from tori_py import ExecutionContext, use_guards

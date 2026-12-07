@@ -177,11 +177,14 @@ With no exception filter replacing a denial, the callback boundary maps it by
 transport. An event denial skips the handler, discards queued effects, replies
 to that event with `forbidden`, and keeps the socket open. A denied
 `handle_params` answers an HTTP render with 403; a connected join uses Phoenix's
-`reload` error with status 403; a client `live_patch` receives a `forbidden`
-reply without closing the socket. A denied connected server patch emits no
-patch or diff and keeps the socket open; when the patch was queued by an event,
-that event receives the `forbidden` reply. Denied patches restore the previous
-route and action, and their queued effects are discarded.
+`reload` error with status 403. For a denied client `live_patch`, the server
+restores the last accepted URI with a `replace` live-patch push before replying
+successfully with an empty channel response. The pinned Phoenix client then
+keeps its current page URL and does not reload or rejoin; the same socket stays
+open. A denied connected server patch emits no patch or diff and keeps the
+socket open; when the patch was queued by an event, that event receives the
+`forbidden` reply. Denied patches restore the previous route, action, and URI,
+and their queued effects are discarded.
 
 ### 3.4 Streams
 
