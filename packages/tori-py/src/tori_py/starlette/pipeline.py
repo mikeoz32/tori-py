@@ -1,6 +1,5 @@
 """Starlette response and disconnect policy for the ToriPy HTTP executor."""
 
-import logging
 from typing import cast
 
 from starlette.requests import ClientDisconnect, Request
@@ -10,9 +9,10 @@ from tori_py.core.protocols import PipelineResult
 from tori_py.http._observability import log_http_emergency
 from tori_py.http.context import HttpContext
 from tori_py.http.errors import HttpException
+from tori_py.logging import get_logger
 from tori_py.starlette.errors import problem_response
 
-logger = logging.getLogger("tori_py.starlette.pipeline")
+logger = get_logger("tori_py.starlette.pipeline")
 
 
 class StarlettePipelineAdapter:

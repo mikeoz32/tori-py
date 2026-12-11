@@ -2,13 +2,14 @@ import asyncio
 import logging
 from collections.abc import Callable
 from types import TracebackType
-from typing import Annotated
+from typing import Annotated, cast
 
 import pytest
 from tori_py import (
     ClassProvider,
     FactoryProvider,
     Inject,
+    NestApplication,
     ResourceError,
     Scope,
     ScopeCancellationError,
@@ -23,6 +24,7 @@ from tori_py.core.runtime import (
     RequestScope,
     _scope_cleanup_error,
 )
+from tori_py.logging import LoggingModule, get_logger
 
 type ExitTuple = tuple[
     type[BaseException] | None,
@@ -449,6 +451,64 @@ async def test_sync_exit_receives_body_and_truthy_result_is_rejected() -> None:
     assert isinstance(captured.value.cleanup_errors[0], ResourceError)
     assert exits[0][1] is body_error
     await container.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_resource_worker_logs_through_its_application_logger(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cleanup_logger = get_logger("tori_py.sync_cleanup_test")
+
+    class SyncResource:
+        def __enter__(self) -> SyncResource:
+            return self
+
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: TracebackType | None,
+        ) -> bool:
+            del exc_type, exc, tb
+            cleanup_logger.info("sync resource exit log")
+            raise RuntimeError("sync cleanup failed")
+
+    @module(
+        imports=[
+            LoggingModule.for_root(
+                application="sync-cleanup-app",
+                logger_name="test-sync-cleanup-logger",
+            )
+        ],
+        providers=[FactoryProvider("resource", SyncResource)],
+    )
+    class Root:
+        pass
+
+    application = await NestApplication.create(Root)
+    await application.start()
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(RuntimeError, match="sync cleanup failed"):
+            await application.shutdown()
+
+    exit_record = next(
+        record for record in caplog.records if record.msg == "sync resource exit log"
+    )
+    exit_fields = cast(dict[str, object], exit_record.__dict__["tori_py"])
+    assert exit_record.name == "test-sync-cleanup-logger"
+    assert exit_fields["application"] == "sync-cleanup-app"
+    assert exit_fields["logger"] == "tori_py.sync_cleanup_test"
+
+    record = next(
+        record
+        for record in caplog.records
+        if record.msg == "Sync resource worker failed"
+    )
+    fields = cast(dict[str, object], record.__dict__["tori_py"])
+    assert record.name == "test-sync-cleanup-logger"
+    assert fields["application"] == "sync-cleanup-app"
+    assert fields["code"] == "resource.lingering_worker"
+    assert record.exc_info is not None
 
 
 @pytest.mark.asyncio

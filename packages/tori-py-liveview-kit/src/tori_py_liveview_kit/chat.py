@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from abc import abstractmethod
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -11,6 +10,7 @@ from importlib.util import find_spec
 from string.templatelib import Template
 from typing import Literal
 
+from tori_py.logging import get_logger
 from tori_py_liveview import AsyncResult, MountContext, Rendered
 from tori_py_liveview_ui import (
     UiLiveView,
@@ -54,7 +54,7 @@ from tori_py_liveview_kit.messages import (
     fold_events,
 )
 
-_LOGGER = logging.getLogger(__name__)
+_LOGGER = get_logger(__name__)
 _LOG = "chat-messages"
 _STATE = "_tori_kit_chat"
 # Code in a reply is colored when the optional highlighter is installed.
@@ -574,8 +574,8 @@ class ChatLiveView(UiLiveView):
                 await self.reply_finished(reply)
             except Exception:
                 _LOGGER.exception(
-                    "LiveView Kit reply_finished failed: page=%s",
-                    type(self).__qualname__,
+                    "LiveView Kit reply_finished failed: "
+                    f"page={type(self).__qualname__}"
                 )
         return reply
 
@@ -585,7 +585,7 @@ class ChatLiveView(UiLiveView):
             return described if described.strip() else self.error_text
         except Exception:
             _LOGGER.exception(
-                "LiveView Kit describe_error failed: page=%s", type(self).__qualname__
+                f"LiveView Kit describe_error failed: page={type(self).__qualname__}"
             )
             return self.error_text
 
@@ -599,9 +599,8 @@ class ChatLiveView(UiLiveView):
             self.stream_insert(_LOG, message.id, item)
         except Exception:
             _LOGGER.exception(
-                "LiveView Kit could not render a message: page=%s message=%s",
-                type(self).__qualname__,
-                message.id,
+                "LiveView Kit could not render a message: "
+                f"page={type(self).__qualname__} message={message.id}"
             )
             self.stream_insert(_LOG, message.id, self._unrendered(message))
 
@@ -613,7 +612,7 @@ class ChatLiveView(UiLiveView):
     async def _abort_reply(self, *, show: bool = True) -> None:
         """End the reply after a failure inside one of this page's callbacks."""
         _LOGGER.exception(
-            "LiveView Kit callback failed: page=%s", type(self).__qualname__
+            f"LiveView Kit callback failed: page={type(self).__qualname__}"
         )
         try:
             state = self._chat()
@@ -623,8 +622,8 @@ class ChatLiveView(UiLiveView):
                 self.stream_insert(_LOG, failed.id, self._unrendered(failed))
         except Exception:
             _LOGGER.exception(
-                "LiveView Kit could not end a failed reply: page=%s",
-                type(self).__qualname__,
+                "LiveView Kit could not end a failed reply: "
+                f"page={type(self).__qualname__}"
             )
 
 

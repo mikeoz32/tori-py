@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import Protocol, cast
@@ -21,8 +20,9 @@ from tori_py.http._observability import log_http_emergency
 from tori_py.http.context import HttpContext
 from tori_py.http.errors import HttpException
 from tori_py.http.routes import RoutePlan
+from tori_py.logging import get_logger
 
-logger = logging.getLogger("tori_py.http.pipeline")
+logger = get_logger("tori_py.http.pipeline")
 
 
 class HttpPipelineAdapter(Protocol):

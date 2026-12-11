@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable, MutableMapping
@@ -48,12 +47,12 @@ from tori_py.http.errors import HttpException
 from tori_py.http.pipeline import PipelineExecutor
 from tori_py.http.response import HttpResponse
 from tori_py.http.routes import bind_routes, compile_routes
-from tori_py.logging import use_log_context
+from tori_py.logging import get_logger, use_application_logger, use_log_context
 
 type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 type ASGIApp = Callable[[AsgiScope, Receive, Send], Awaitable[None]]
 
-logger = logging.getLogger("tori_py.asgi")
+logger = get_logger("tori_py.asgi")
 
 
 class _AsgiBinder:
@@ -170,6 +169,10 @@ class _NativeHttpApplication:
         self.body_size_limit = body_size_limit
 
     async def __call__(self, scope: AsgiScope, receive: Receive, send: Send) -> None:
+        with use_application_logger(self.runtime.application_logger):
+            await self._call(scope, receive, send)
+
+    async def _call(self, scope: AsgiScope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1003, "reason": ""})
             return

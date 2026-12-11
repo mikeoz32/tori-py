@@ -5,7 +5,6 @@ import hashlib
 import html
 import inspect
 import json
-import logging
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -17,6 +16,7 @@ from typing import Literal, TypeVar, cast
 from urllib.parse import urljoin, urlsplit
 
 from starlette.datastructures import QueryParams
+from tori_py.logging import get_logger
 
 from tori_py_liveview.component import LiveComponent
 from tori_py_liveview.errors import (
@@ -39,7 +39,7 @@ from tori_py_liveview.rendering import (
 )
 from tori_py_liveview.routing import redirect_target
 
-_LOGGER = logging.getLogger(__name__)
+_LOGGER = get_logger(__name__)
 _ComponentT = TypeVar("_ComponentT", bound=LiveComponent)
 _ComponentIdentity = tuple[type[LiveComponent], str]
 _MAX_SAFE_INTEGER = 2**53 - 1
@@ -910,9 +910,8 @@ class LiveView(ABC):
             outcome = AsyncResult[object](failed=asyncio.CancelledError())
         elif (error := task.exception()) is not None:
             _LOGGER.warning(
-                "LiveView async task failed: owner=%s name=%s",
-                type(entry.owner).__qualname__,
-                entry.name,
+                "LiveView async task failed: "
+                f"owner={type(entry.owner).__qualname__} name={entry.name}",
                 exc_info=error,
             )
             outcome = AsyncResult[object](failed=error)
@@ -964,9 +963,8 @@ class LiveView(ABC):
         _, stuck = await asyncio.wait(pending, timeout=timeout)
         if stuck:
             _LOGGER.warning(
-                "LiveView async work ignored cancellation for %ss: %s",
-                timeout,
-                ", ".join(sorted(task.get_name() for task in stuck)),
+                "LiveView async work ignored cancellation for "
+                f"{timeout}s: {', '.join(sorted(task.get_name() for task in stuck))}"
             )
 
     def _initialize_liveview_async(self) -> None:
@@ -1186,8 +1184,8 @@ class LiveView(ABC):
             await component.disconnect()
         except Exception:
             _LOGGER.exception(
-                "LiveView component cleanup failed: component=%s",
-                type(component).__qualname__,
+                "LiveView component cleanup failed: "
+                f"component={type(component).__qualname__}"
             )
 
 

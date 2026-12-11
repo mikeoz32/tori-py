@@ -4,7 +4,6 @@ import asyncio
 import html
 import inspect
 import json
-import logging
 import re
 import sys
 from collections.abc import Awaitable, Callable, Mapping
@@ -39,6 +38,7 @@ from tori_py.core.protocols import (
     QualifiedWorkScope,
 )
 from tori_py.http import HttpContext, HttpException, HttpResponse
+from tori_py.logging import get_logger
 
 from tori_py_liveview._diff import _RenderState
 from tori_py_liveview.component import LiveComponent
@@ -81,7 +81,7 @@ from tori_py_liveview.tokens import (
     new_view_nonce,
 )
 
-_LOGGER = logging.getLogger(__name__)
+_LOGGER = get_logger(__name__)
 _LIVEVIEW_VERSION = "1.2.11"
 _ROOT_ID = _ROOT_VIEW_ID
 _TOPIC = f"lv:{_ROOT_ID}"
@@ -1485,9 +1485,9 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                         )
                     except Exception as error:
                         _LOGGER.exception(
-                            "LiveView info failed: page=%s info=%s",
-                            type(view.page).__qualname__,
-                            server_message.name,
+                            "LiveView info failed: "
+                            f"page={type(view.page).__qualname__} "
+                            f"info={server_message.name}"
                         )
                         raise _CloseConnection(1011) from error
                 else:
@@ -1497,9 +1497,9 @@ def gateway_type(options: LiveViewOptions, registry: _Registry) -> type[object]:
                         )
                     except Exception as error:
                         _LOGGER.exception(
-                            "LiveView async result failed: owner=%s async=%s",
-                            type(server_message.owner).__qualname__,
-                            server_message.name,
+                            "LiveView async result failed: "
+                            f"owner={type(server_message.owner).__qualname__} "
+                            f"async={server_message.name}"
                         )
                         raise _CloseConnection(1011) from error
                     if not delivered:

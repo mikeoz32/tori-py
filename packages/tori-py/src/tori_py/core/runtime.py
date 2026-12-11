@@ -6,7 +6,6 @@ import asyncio
 import contextvars
 import functools
 import inspect
-import logging
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager
@@ -26,6 +25,7 @@ from tori_py.core.compiler import (
 from tori_py.core.discovery import RuntimeDiscoveryService, RuntimeModulesContainer
 from tori_py.core.errors import (
     ApplicationStateError,
+    BootstrapError,
     LifecycleError,
     PipelineStateError,
     ResourceError,
@@ -38,6 +38,7 @@ from tori_py.core.options import ApplicationOptions
 from tori_py.core.protocols import (
     DiscoveryService,
     GraphValidator,
+    Logger,
     MethodInterceptor,
     MethodInvocationContext,
     ModulesContainer,
@@ -51,8 +52,9 @@ from tori_py.core.providers import (
     Scope,
 )
 from tori_py.core.reflection import Reflector
+from tori_py.logging import PythonLogger, get_logger, use_application_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 type _ExceptionInfo = tuple[
     type[BaseException] | None,
@@ -251,10 +253,30 @@ class _ResourceStack:
         return tuple(errors)
 
     async def _run_sync(self, function: Callable[..., object], *args: object) -> object:
-        future = self._executor.submit(functools.partial(function, *args))
+        context = contextvars.copy_context()
+        worker_context = context.copy()
+        observer_context = context.copy()
+
+        def execute() -> object:
+            return worker_context.run(functools.partial(function, *args))
+
+        future = self._executor.submit(execute)
         self._sync_futures.add(future)
-        future.add_done_callback(self._observe_sync_future)
+        future.add_done_callback(
+            functools.partial(
+                self._observe_sync_future_in_context,
+                context=observer_context,
+            )
+        )
         return await asyncio.wrap_future(future)
+
+    def _observe_sync_future_in_context(
+        self,
+        future: Future[object],
+        *,
+        context: contextvars.Context,
+    ) -> None:
+        context.run(self._observe_sync_future, future)
 
     def _observe_sync_future(self, future: Future[object]) -> None:
         self._sync_futures.discard(future)
@@ -799,8 +821,9 @@ class _ModuleWorkScopeFactory:
         operation: Callable[[ScopedResolver], Awaitable[T]],
     ) -> T:
         async def execute() -> T:
-            async with self._kernel._work_scope(module_id) as resolver:
-                return await operation(resolver)
+            with use_application_logger(self._kernel.application_logger):
+                async with self._kernel._work_scope(module_id) as resolver:
+                    return await operation(resolver)
 
         task = asyncio.create_task(execute(), context=contextvars.Context())
         return await task
@@ -847,6 +870,10 @@ class ApplicationKernel:
     ) -> None:
         self.graph = graph
         self.application_id = graph.root.module.__qualname__
+        self._application_logger: Logger = PythonLogger(
+            fields={"application": self.application_id},
+            use_namespace=True,
+        )
         self.options = options or ApplicationOptions()
         self._work_scope_factories: dict[ModuleId, WorkScopeFactory] = {}
         self._module_ids = frozenset(plan.module_id for plan in graph.modules)
@@ -883,6 +910,12 @@ class ApplicationKernel:
 
     def resolver(self, module_id: ModuleId) -> QualifiedScopedResolver:
         return self.container.resolver(module_id)
+
+    @property
+    def application_logger(self) -> Logger:
+        """Return the logger selected for this application."""
+
+        return self._application_logger
 
     def request_scope(self, module_id: ModuleId) -> RequestScope:
         scope = RequestScope(
@@ -928,16 +961,42 @@ class ApplicationKernel:
                 )
             self.state = ApplicationState.STARTING
         try:
+            await self._start_graph()
+        except BaseException as error:
+            with use_application_logger(self._application_logger):
+                await self._rollback(error)
+            raise
+
+    def _root_application_logger_ref(self) -> ProviderRef | None:
+        logger_ref = self.graph.visibility.get((self.graph.root, Logger))
+        if logger_ref is not None:
+            logger_scope = self.graph.providers[logger_ref].scope
+            if logger_scope is not Scope.SINGLETON:
+                raise BootstrapError(
+                    "root-visible Logger provider must use singleton scope",
+                    code="provider.invalid_declaration",
+                    details={"scope": logger_scope.value},
+                )
+        return logger_ref
+
+    async def _start_graph(self) -> None:
+        with use_application_logger(self._application_logger):
             self._modules = [plan.module() for plan in self.graph.modules]
             for participant in self._modules:
                 if isinstance(participant, GraphValidator):
                     participant.validate_graph(self.graph)
-            for ref in self.graph.provider_order:
-                plan = self.graph.providers[ref]
-                if plan.scope is Scope.SINGLETON:
-                    await self.container.resolve_ref(
-                        ref, scope=self.container._application
+        logger_ref = self._root_application_logger_ref()
+        for ref in self.graph.provider_order:
+            plan = self.graph.providers[ref]
+            if plan.scope is Scope.SINGLETON:
+                with use_application_logger(self._application_logger):
+                    instance = await self.container.resolve_ref(
+                        ref,
+                        scope=self.container._application,
                     )
+                if ref == logger_ref:
+                    self._application_logger = cast(Logger, instance)
+        with use_application_logger(self._application_logger):
             for participant in self._modules:
                 await _call_hook(participant, "on_module_init")
                 self._module_initialized.append(participant)
@@ -955,9 +1014,6 @@ class ApplicationKernel:
                 self._bootstrapped.append(participant)
             self._request_admission_open = True
             self.state = ApplicationState.STARTED
-        except BaseException as error:
-            await self._rollback(error)
-            raise
 
     async def shutdown(self) -> None:
         async with self._lock:
@@ -984,10 +1040,11 @@ class ApplicationKernel:
             raise first_error
 
     async def _run_shutdown(self, deadline: float | None) -> BaseException | None:
-        try:
-            return await self._shutdown_steps(deadline)
-        finally:
-            self.state = ApplicationState.STOPPED
+        with use_application_logger(self._application_logger):
+            try:
+                return await self._shutdown_steps(deadline)
+            finally:
+                self.state = ApplicationState.STOPPED
 
     async def _shutdown_steps(self, deadline: float | None) -> BaseException | None:
         first_error: BaseException | None = None

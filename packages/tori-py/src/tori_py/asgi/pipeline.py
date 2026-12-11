@@ -1,15 +1,14 @@
 """Native ASGI response and disconnect policy for the HTTP executor."""
 
-import logging
-
 from tori_py.asgi.errors import problem_response
 from tori_py.core.protocols import PipelineResult
 from tori_py.http._observability import log_http_emergency
 from tori_py.http.context import HttpContext
 from tori_py.http.errors import HttpException
 from tori_py.http.response import HttpResponse
+from tori_py.logging import get_logger
 
-logger = logging.getLogger("tori_py.asgi.pipeline")
+logger = get_logger("tori_py.asgi.pipeline")
 
 
 class ClientDisconnect(Exception):

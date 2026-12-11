@@ -18,6 +18,7 @@ from tori_py.core.protocols import (
     ExceptionFilter,
     Guard,
     Interceptor,
+    Logger,
     Pipe,
     QualifiedScopedResolver,
 )
@@ -37,6 +38,10 @@ class ApplicationRuntime(Protocol):
     @property
     def graph(self) -> CompiledGraph:
         """Return the immutable graph owned by this application."""
+
+    @property
+    def application_logger(self) -> Logger:
+        """Return the Logger service or safe default owned by this application."""
 
     def request_scope(self, module_id: ModuleId) -> RequestScope:
         """Create one normal driver-request scope."""

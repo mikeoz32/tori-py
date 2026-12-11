@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -13,6 +12,7 @@ from typing import cast
 from uuid import UUID, uuid5
 
 from tori_py import DiscoveryService, ScopedResolver, ShutdownContext, WorkScopeFactory
+from tori_py.logging import get_logger
 from tori_py_persistent_streams import (
     ConfiguredStreamPublisher,
     PublishOutcome,
@@ -29,7 +29,7 @@ from tori_py_cron.decorators import IntervalMetadata, OverlapPolicy
 from tori_py_cron.errors import CronConfigurationError, CronExecutionError
 from tori_py_cron.events import TaskRunEvent, TaskRunRequested, TaskRunState
 
-_LOGGER = logging.getLogger("tori_py_cron")
+_LOGGER = get_logger("tori_py_cron")
 _RUN_NAMESPACE = UUID("f5886675-02f6-47d4-a886-1ffbc81d7f0c")
 _BACKPRESSURE_RETRY_INITIAL_SECONDS = 0.05
 _BACKPRESSURE_RETRY_MAX_SECONDS = 1.0

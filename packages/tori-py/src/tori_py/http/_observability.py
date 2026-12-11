@@ -1,13 +1,16 @@
 """Sanitized diagnostics for framework-owned HTTP failure boundaries."""
 
-import logging
 import uuid
 
+from tori_py.core.protocols import Logger
+from tori_py.logging import clear_log_context
 
-def log_http_emergency(logger: logging.Logger, code: str) -> None:
+
+def log_http_emergency(logger: Logger, code: str) -> None:
     """Emit a value-free emergency event safe for untrusted request failures."""
 
-    logger.error(code, extra={"event_id": str(uuid.uuid4())})
+    with clear_log_context():
+        logger.error(code, event_id=str(uuid.uuid4()))
 
 
 __all__ = ["log_http_emergency"]

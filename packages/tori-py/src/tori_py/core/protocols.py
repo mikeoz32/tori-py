@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from types import MappingProxyType
+from types import MappingProxyType, TracebackType
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from tori_py.core.providers import Token
@@ -14,6 +14,14 @@ if TYPE_CHECKING:
     from tori_py.core.compiler import CompiledGraph, ModuleId, ProviderRef
     from tori_py.core.discovery import ModuleView, ProviderView
     from tori_py.core.reflection import MetadataDecorator, MetadataKey
+
+type _LoggerExceptionInfo = (
+    bool
+    | BaseException
+    | tuple[type[BaseException], BaseException, TracebackType | None]
+    | tuple[None, None, None]
+    | None
+)
 
 
 @runtime_checkable
@@ -251,17 +259,60 @@ class Logger(Protocol):
     def bind(self, **fields: object) -> Logger:
         """Return a logger with structured fields attached."""
 
-    def debug(self, message: str, **fields: object) -> None:
+    def debug(
+        self,
+        message: str,
+        *,
+        stacklevel: int = 1,
+        extra: Mapping[str, object] | None = None,
+        exc_info: _LoggerExceptionInfo = None,
+        **fields: object,
+    ) -> None:
         """Write a debug record."""
 
-    def info(self, message: str, **fields: object) -> None:
+    def info(
+        self,
+        message: str,
+        *,
+        stacklevel: int = 1,
+        extra: Mapping[str, object] | None = None,
+        exc_info: _LoggerExceptionInfo = None,
+        **fields: object,
+    ) -> None:
         """Write an info record."""
 
-    def warning(self, message: str, **fields: object) -> None:
+    def warning(
+        self,
+        message: str,
+        *,
+        stacklevel: int = 1,
+        extra: Mapping[str, object] | None = None,
+        exc_info: _LoggerExceptionInfo = None,
+        **fields: object,
+    ) -> None:
         """Write a warning record."""
 
-    def error(self, message: str, **fields: object) -> None:
+    def error(
+        self,
+        message: str,
+        *,
+        stacklevel: int = 1,
+        extra: Mapping[str, object] | None = None,
+        exc_info: _LoggerExceptionInfo = None,
+        **fields: object,
+    ) -> None:
         """Write an error record."""
+
+    def exception(
+        self,
+        message: str,
+        *,
+        stacklevel: int = 1,
+        extra: Mapping[str, object] | None = None,
+        exc_info: _LoggerExceptionInfo = None,
+        **fields: object,
+    ) -> None:
+        """Write an error record with exception information."""
 
 
 @runtime_checkable

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable, MutableMapping
@@ -34,7 +33,7 @@ from tori_py.http._observability import log_http_emergency
 from tori_py.http.errors import HttpException
 from tori_py.http.pipeline import PipelineExecutor
 from tori_py.http.routes import bind_routes, compile_routes
-from tori_py.logging import use_log_context
+from tori_py.logging import get_logger, use_application_logger, use_log_context
 from tori_py.starlette.context import (
     _APPLICATION_ID_KEY,
     _CONTEXT_TOKEN_KEY,
@@ -62,7 +61,7 @@ from tori_py.starlette.websockets import (
 from tori_py.websocket.pipeline import WebSocketPipelineExecutor
 from tori_py.websocket.routes import bind_websocket_routes, compile_websocket_routes
 
-logger = logging.getLogger("tori_py.starlette")
+logger = get_logger("tori_py.starlette")
 
 
 class _StarletteBinder:
@@ -211,6 +210,10 @@ class RequestScopeMiddleware:
         self.application_id = application_id
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with use_application_logger(self.runtime.application_logger):
+            await self._call(scope, receive, send)
+
+    async def _call(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return

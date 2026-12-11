@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import inspect
-import logging
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from enum import StrEnum
 
 from tori_py import ShutdownContext
+from tori_py.logging import get_logger
 from tori_py_cqrs_core import (
     CommandBus,
     CqrsBuilder,
@@ -25,7 +25,7 @@ from tori_py_cqrs.errors import CqrsConfigurationError, CqrsLifecycleError
 from tori_py_cqrs.options import CqrsModuleOptions, TransportFactory
 from tori_py_cqrs.provider import ToriPyHandlerProvider, _BindingPlan
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class _RuntimeState(StrEnum):

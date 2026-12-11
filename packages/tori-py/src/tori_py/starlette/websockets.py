@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
@@ -18,7 +17,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from tori_py.application import ApplicationRuntime
 from tori_py.core.errors import BootstrapError
 from tori_py.core.providers import Token
-from tori_py.logging import use_log_context
+from tori_py.logging import get_logger, use_log_context
 from tori_py.websocket.context import (
     WebSocketContext,
     _reset_websocket_context,
@@ -245,7 +244,7 @@ def _connection_id(socket: WebSocket) -> str:
     return str(uuid.uuid7())
 
 
-logger = logging.getLogger("tori_py.starlette.websockets")
+logger = get_logger("tori_py.starlette.websockets")
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _MISSING = object()
 

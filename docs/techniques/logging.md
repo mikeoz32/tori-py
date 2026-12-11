@@ -3,7 +3,11 @@
 ToriPy exposes a driver-neutral `Logger` protocol and an opt-in
 `LoggingModule`. The default `PythonLogger` delegates to the standard-library
 `logging` package and stores structured fields in a `tori_py` attribute on each
-`LogRecord`.
+`LogRecord`. Tori-owned module loggers use a lazy `get_logger()` facade. During
+application startup and shutdown, HTTP and WebSocket handling, and native ASGI
+requests, that facade sends records through the active application's exact
+root-visible `Logger` service. If the application has no `Logger` provider,
+ToriPy supplies a per-application `PythonLogger` for its own logs.
 
 ## Register The Logger
 
@@ -28,19 +32,33 @@ class AppModule:
 `LoggingModule.for_root()` exports `Logger`. It is global by default, but normal
 module visibility still applies if `global_=False`. Its provider is a singleton
 `PythonLogger` with the configured `application` field. `logger_name` selects a
-Python logger and `level` sets that logger's threshold.
+Python logger. `level` is a per-application minimum applied before emission;
+ToriPy does not call `Logger.setLevel()` because named Python loggers are shared
+process-wide. The selected stdlib logger and its handlers still apply their own
+thresholds, so logger names and their level settings are not isolated between
+applications that share a name.
+The root-visible `Logger` provider must be a singleton so framework facades and
+injected application services use the same instance; startup rejects another
+scope.
+
+While ToriPy constructs the configured `Logger` provider and its dependencies,
+the per-application fallback handles any logs they emit. After resolution,
+startup, requests, and shutdown use the configured instance. This keeps
+construction diagnostics visible and prevents one application's startup from
+inheriting another application's logger context.
 
 The module does not install handlers, choose stdout or stderr, configure
 propagation, define retention, or install a text or JSON formatter. Configure
 Python logging in the process entry point or deployment logging layer before
-application startup. Formatters must tolerate records from ToriPy, Starlette,
-Uvicorn, and application libraries that do not all contain the same custom
-attributes.
+application startup. ToriPy does not replace `logging.Logger`, configure root
+handlers, or intercept third-party loggers. Starlette, Uvicorn, and other
+libraries that use `logging.getLogger()` keep their normal stdlib behavior.
+Formatters must tolerate records that do not contain the `tori_py` attribute.
 
 ## Structured Records
 
-The protocol supports `debug`, `info`, `warning`, `error`, and immutable
-binding:
+The protocol supports `debug`, `info`, `warning`, `error`, `exception`, and
+immutable binding:
 
 ```python
 class OrderService:
@@ -50,6 +68,25 @@ class OrderService:
     def accepted(self, order_id: str) -> None:
         self._logger.info("Order accepted", order_id=order_id)
 ```
+
+Application code can also keep a module-level facade. It retains only its
+namespace and resolves the active app logger when each record is emitted:
+
+```python
+from tori_py.logging import get_logger
+
+
+logger = get_logger(__name__)
+
+
+def accept_order(order_id: str) -> None:
+    logger.info("Order accepted", order_id=order_id)
+```
+
+Within an application boundary, this record goes through the same `Logger`
+instance that application services receive from DI. Outside a Tori application
+context, the facade falls back to the stdlib logger with that namespace and
+keeps custom fields together in `record.tori_py`.
 
 For that call, `record.getMessage()` is `Order accepted` and
 `record.tori_py` is a mapping such as:
@@ -88,6 +125,14 @@ resource_state
 application code cannot overwrite framework correlation. Use names such as
 `component`, `operation`, `entity_id`, or `tenant_id` for application data.
 
+`Logger` is runtime-checkable. Custom logger providers that predate the
+`exception()` method must implement it to satisfy the current protocol. Its
+default `exc_info=None` means “use the active exception,” like
+`logging.Logger.exception()`; an explicitly supplied `exc_info` is preserved.
+Custom providers should pass `exc_info` and `stacklevel` through to their
+backend so traceback data and the application's call site survive the logging
+pipeline.
+
 The structured mapping is not automatically serialized. A production formatter
 or log shipper must read `record.tori_py`, merge it into the chosen event schema,
 and define behavior for ordinary records where the attribute is absent.
@@ -104,6 +149,14 @@ from tori_py.logging import current_log_context, use_log_context
 with use_log_context(operation="rebuild-index"):
     fields = current_log_context().fields
 ```
+
+`use_application_logger()` is the matching context manager for integrations
+that explicitly enter or leave a Tori application boundary. Most application
+code should use the facade or injected `Logger`; ToriPy binds the active service
+around its own lifecycle and transport boundaries. `WorkScopeFactory.run()`
+starts with a clean context, then rebinds only that application's logger, so
+module loggers still use the app pipeline while request correlation stays
+cleared.
 
 This primitive is useful for framework integrations and bounded application
 operations. Context variables follow normal Python async-task propagation: a
@@ -149,10 +202,10 @@ fields.
 
 ## Failure Diagnostics
 
-Ordinary application logs use the configured `Logger`. Internal framework
-lifecycle and transport diagnostics can also be emitted directly through Python
-logging namespaces such as `tori_py.starlette` and
-`tori_py.http.pipeline`; configure those namespaces as part of the process log
+Ordinary application logs use an injected `Logger` or the `get_logger()`
+facade. Tori-owned lifecycle and transport diagnostics use the same app logger
+pipeline when an application context is active. Standalone diagnostics use the
+facade's stdlib fallback; configure Python logging through the process log
 policy.
 
 When response transmission or emergency error rendering has already failed,
@@ -160,7 +213,9 @@ ToriPy emits a sanitized event containing a fixed event code and a newly
 generated event ID. That boundary deliberately omits request values, the caller
 request ID, exception text, representations, and traceback. Other lifecycle
 logs may contain operational exception information, so production access to
-logs still needs normal controls.
+logs still needs normal controls. The emergency event remains on the active app
+logger pipeline, but its temporary logging context contains only the generated
+event ID.
 
 `Secret[T]` does not automatically sanitize application log calls. Never bind a
 settings object, credential, authorization header, cookie, request body, or

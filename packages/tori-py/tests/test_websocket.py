@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 from contextlib import asynccontextmanager
 from dataclasses import FrozenInstanceError
 from typing import Annotated, Any, cast
@@ -42,6 +43,7 @@ from tori_py import (
     websocket_gateway,
 )
 from tori_py.http import current_http_context
+from tori_py.logging import LoggingModule, get_logger
 from tori_py.starlette import StarletteAdapter
 from tori_py.starlette import asgi as starlette_asgi
 from tori_py.testing import TestingModule
@@ -483,6 +485,45 @@ async def test_starlette_binary_echo_and_unmatched_route() -> None:
     ]
     assert unmatched == [{"type": "websocket.close", "code": 1000, "reason": ""}]
     await application.close()
+
+
+@pytest.mark.asyncio
+async def test_websocket_logs_use_the_application_logger(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    websocket_logger = get_logger("tori_py.websocket_logging_test")
+
+    @websocket_gateway("/logged")
+    class Gateway:
+        async def handle(
+            self,
+            socket: Annotated[WebSocket, Socket()],
+        ) -> None:
+            websocket_logger.info("websocket log")
+            await socket.close()
+
+    @module(
+        imports=[LoggingModule.for_root(application="websocket-app")],
+        providers=[Gateway],
+    )
+    class Root:
+        pass
+
+    application = await TestingModule.create(Root).compile(adapter=StarletteAdapter())
+    try:
+        with caplog.at_level(logging.INFO):
+            sent = await _call_websocket(_asgi(application), "/logged")
+
+        assert sent[-1]["type"] == "websocket.close"
+        record = next(
+            record for record in caplog.records if record.msg == "websocket log"
+        )
+        fields = cast(dict[str, object], record.__dict__["tori_py"])
+        assert fields["application"] == "websocket-app"
+        assert fields["logger"] == "tori_py.websocket_logging_test"
+        assert fields["scope"] == "websocket"
+    finally:
+        await application.close()
 
 
 @pytest.mark.asyncio
